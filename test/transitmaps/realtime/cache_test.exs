@@ -60,22 +60,33 @@ defmodule Transitmaps.Realtime.CacheTest do
     assert updates(feed) != first
   end
 
-  test "finds a subway train by the tail of its trip id, whatever its path" do
-    subway = %Feed{id: System.unique_integer([:positive]), catalog_id: "mdb-516"}
-    stub_trips(~w(000600_1..S03R 041100_Q..S16X008 040500_Q..S 099900_7..N))
-
-    whole = "AFA25GEN-1092-Weekday-00_000600_1..S03R"
-    other_path = "BFA26GEN-Q022-Saturday-00_041100_Q..S16R"
-    no_path = "BFA26GEN-Q022-Saturday-00_040500_Q..S16R"
-    unknown = "BFA26GEN-Q022-Saturday-00_050000_Q..S16R"
-
-    {:ok, updates, _at} = Realtime.updates(subway, [whole, other_path, no_path, unknown])
-
-    assert Map.new(updates, fn {id, [update]} -> {id, update.trip_id} end) == %{
-             whole => "000600_1..S03R",
-             other_path => "041100_Q..S16X008",
-             no_path => "040500_Q..S"
+  test "finds a subway train by its trip id's tail, on or off its planned path" do
+    assert subway_trains(
+             ~w(000600_1..S03R 041100_Q..S16X008 040500_Q..S 142950_FS.N 099900_7..N),
+             ~w(A-1_000600_1..S03R A-1_041100_Q..S16R A-1_040500_Q..S16R A-1_142950_FS.N01R A-1_050000_Q..S16R)
+           ) == %{
+             "A-1_000600_1..S03R" => "000600_1..S03R",
+             "A-1_041100_Q..S16R" => "041100_Q..S16X008",
+             "A-1_040500_Q..S16R" => "040500_Q..S",
+             "A-1_142950_FS.N01R" => "142950_FS.N"
            }
+  end
+
+  test "a subway train never takes the live times of one that starts alike" do
+    # The first runs as planned, so it is only its own trip's. The other two
+    # can't be told apart.
+    live = ~w(044250_N..N72R 050000_5..N01X001 050000_5..N02X001)
+
+    assert subway_trains(live, ~w(A-1_044250_N..N72R A-1_044250_N..N33R A-1_050000_5..N75R)) ==
+             %{"A-1_044250_N..N72R" => "044250_N..N72R"}
+  end
+
+  # The live train each timetable trip is given.
+  defp subway_trains(live, timetable) do
+    stub_trips(live)
+    subway = %Feed{id: System.unique_integer([:positive]), catalog_id: "mdb-516"}
+    {:ok, updates, _at} = Realtime.updates(subway, timetable)
+    Map.new(updates, fn {trip_id, [update]} -> {trip_id, update.trip_id} end)
   end
 
   test "an older copy is still used when the refresh fails", %{feed: feed} do

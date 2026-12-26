@@ -40,9 +40,9 @@ defmodule Transitmaps.Realtime do
 
   # Agencies whose live trip ids are the tail of the timetable's: the NYC
   # Subway's timetable says "AFA25GEN-1092-Weekday-00_000600_1..S03R" for
-  # the train its live feed calls "000600_1..S03R". Trains can run another
-  # path than planned ("041100_Q..S16X008" for "041100_Q..S16R") or give none
-  # ("040500_Q..S"), so what comes before the path finds them too.
+  # the train its live feed calls "000600_1..S03R". A train off its planned
+  # path ("041100_Q..S16X008" for "041100_Q..S16R") or giving none
+  # ("041100_Q..S") is found by what comes before the path.
   @trip_id_tails ~w(mdb-516)
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -55,25 +55,6 @@ defmodule Transitmaps.Realtime do
     case Agencies.catalog_id(feed) do
       nil -> []
       catalog_id -> Catalog.realtime(catalog_id)
-    end
-  end
-
-  # The keys `feed`'s live updates can file a timetable trip under, the
-  # surest first.
-  defp trip_keys(feed, trip_id) do
-    if Agencies.catalog_id(feed) in @trip_id_tails do
-      tail = trip_id |> String.split("_", parts: 2) |> List.last()
-      Enum.uniq([tail, without_path(tail)])
-    else
-      [trip_id]
-    end
-  end
-
-  # "041100_Q..S16R" as "041100_Q..S".
-  defp without_path(trip_id) do
-    case :binary.split(trip_id, "..") do
-      [start, <<direction::binary-size(1), _path::binary>>] -> start <> ".." <> direction
-      _ -> trip_id
     end
   end
 
@@ -181,10 +162,12 @@ defmodule Transitmaps.Realtime do
   # Each trip's updates (one per day it runs, in a feed that files several),
   # read from the binary they were indexed as.
   defp pick(feed, trip_ids, lookup) do
+    tails? = Agencies.catalog_id(feed) in @trip_id_tails
+
     trip_ids
     |> Enum.uniq()
     |> Enum.reduce(%{}, fn trip_id, acc ->
-      case Enum.find_value(trip_keys(feed, trip_id), [], &present(lookup.(&1))) do
+      case if(tails?, do: by_tail(trip_id, lookup), else: lookup.(trip_id)) do
         [] ->
           acc
 
@@ -198,8 +181,27 @@ defmodule Transitmaps.Realtime do
     end)
   end
 
-  defp present([]), do: nil
-  defp present(found), do: found
+  defp by_tail(trip_id, lookup) do
+    tail = trip_id |> String.split("_", parts: 2) |> List.last()
+
+    with [] <- lookup.(tail) do
+      found = lookup.(without_path(tail))
+      # Two trains of one day that start alike can't be told apart.
+      if found == Enum.uniq_by(found, &elem(&1, 0)), do: found, else: []
+    end
+  end
+
+  # "041100_Q..S16R" as {"041100_Q", "S"}: when the train starts, its line and
+  # its direction. Nil for an id of another make.
+  defp without_path(trip_id) do
+    with [start, rest] <- :binary.split(trip_id, "."),
+         <<direction::binary-size(1), _path::binary>> when direction in ["N", "S"] <-
+           String.trim_leading(rest, ".") do
+      {start, direction}
+    else
+      _ -> nil
+    end
+  end
 
   # Every URL an agency publishes (the NYC Subway splits its lines across
   # eight), as one index. One failing doesn't hide the others.
@@ -241,11 +243,14 @@ defmodule Transitmaps.Realtime do
       :error
   end
 
+  # A planned path ends in "R": that train is its own timetable trip and no
+  # other's.
   defp also_without_path({trip_id, start_date, update} = entry) do
-    case without_path(trip_id) do
-      ^trip_id -> [entry]
-      short -> [entry, {short, start_date, update}]
-    end
+    key = without_path(trip_id)
+
+    if key == nil or String.ends_with?(trip_id, "R"),
+      do: [entry],
+      else: [entry, {key, start_date, update}]
   end
 
   # Some listed URLs carry a public token; logs don't need it.

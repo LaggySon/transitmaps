@@ -14,7 +14,7 @@ from the guide, and the app's own rules live in `assets/css/ui-local.css`.
 
 Visitors can add any transit agency with a public GTFS feed in the
 [Mobility Database](https://mobilitydatabase.org) catalog by searching for it
-in the map's menu; the server downloads it once and every visitor reads it
+in the map's search box; the server downloads it once and every visitor reads it
 from this app. The map draws whichever agencies overlap the view, and the
 same search box finds their stations. Opens on Great Britain's national
 rail network.
@@ -77,10 +77,25 @@ three agencies name it is one.
   from zoom 10) in 1° cells: one train to Paris otherwise brings a whole
   national network along (`Transitmaps.Gtfs.Cells`). Data the view no
   longer needs is let go.
-- The search box also finds stations: `Transitmaps.Stations` keeps an
-  in-memory index of every rail, metro and tram station, one entry per
-  place, rebuilt when an agency lands and hourly. Picking one flies there
-  and opens its details.
+- The search box at the map's top left finds cities, stations, lines,
+  agencies and regional packs (`Transitmaps.Finder`; `/` jumps to it). The
+  whole of a result row is the button: a city, station or line is shown on
+  the map, and a station's details open. What was picked is made visible: its
+  modes are switched on and its agencies shown again if all were off. It
+  works from the keyboard as an ARIA combobox (arrows, Enter, Escape).
+- While the box is empty it lists the busiest stations in view, or, where no
+  agency is downloaded, the catalog's agencies for the area.
+- The station list holds every rail, metro and tram station, one entry per
+  place, joined as the map joins them (`Transitmaps.Stations`). The search
+  ignores case, accents and apostrophes, knows other spellings ("Kings X",
+  "42nd Street"), and offers close spellings when nothing matches as typed.
+  What matches equally well is ordered by how near it is to what the map
+  shows. The station and line lists are kept in memory, rebuilt when an agency
+  lands and hourly.
+- Cities (`Transitmaps.Cities`) are the places of 15,000 people or more in
+  `priv/cities.tsv.gz`; refresh it with
+  `mix cities.build cities15000.txt admin1CodesASCII.txt`. City names and
+  positions: GeoNames (geonames.org), CC BY 4.0.
 - The Mobility Database feed list (`feeds_v2.csv`) is downloaded at boot and
   daily, cached in `priv/gtfs_cache/catalog.csv`; a failed download keeps the
   previous copy. Feeds that are inactive, need an API key, are listed
@@ -88,20 +103,23 @@ three agencies name it is one.
 - **Regional packs** (`Transitmaps.Packages`) bundle the agencies of a region
   — 16 of them, from the Bay Area and the Northeast Corridor to Central
   Europe, New Zealand and Latin American cities — for visitors who don't
-  know the operators. They sit under one collapsible row in the menu,
+  know the operators. They sit under one collapsible row in the Filters menu,
   grouped by continent, and search finds them by the cities they cover.
-  **Add** queues every member at once (one request against the queue limit)
-  and flies the map there. Each member is vetted: under the import size
+  Adding a pack queues every member at once (one request against the queue
+  limit). Each member is vetted: under the import size
   limit, with trips drawn from shapes. A pack vouches for members the search
   would leave out, such as Muni (inactive in the catalog) or 511.org and
   WMATA feeds (keyed at the source, but public on MobilityData's mirror).
-- Pressing **Add** on a search result queues the agency. One background
-  worker downloads queued agencies one at a time from MobilityData's mirrors
-  (up to 700 MB each: the importer streams the big files and keeps only
-  simplified, packed lines, so even Norway's or Sweden's national feed
-  peaks under 1 GB). Progress shows live in every open map, the visitor
-  who asked is flown to it when it lands, and a restart resumes an
-  interrupted download. At most 10 agencies can wait in the queue.
+- Nothing is downloaded at one press: picking an agency or pack that isn't on
+  the map opens a dialog that says what would be downloaded and that every
+  visitor will see it. Confirming queues it. One background worker downloads
+  queued agencies one at a time from MobilityData's mirrors (up to 700 MB
+  each: the importer streams the big files and keeps only simplified, packed
+  lines, so even Norway's or Sweden's national feed peaks under 1 GB).
+  Progress shows live in every open map, and a restart resumes an interrupted
+  download. The visitor who asked sees a notice while it downloads and when it
+  is on the map (with a button to go there) or has failed; the map itself
+  never moves on its own. At most 10 agencies can wait in the queue.
 - Downloaded agencies refresh weekly. Download state lives in the
   `feed_imports` table.
 - Some hand-curated feeds are partial copies of a catalog agency (MBTA,
@@ -287,6 +305,8 @@ per station (see Departures).
   and hourly (for imports run in a separate VM); a stale response keeps
   being served while it rebuilds in the background, one rebuild at a time
 - `Transitmaps.Catalog` — the Mobility Database feed catalog and agency search
+- `Transitmaps.Finder` — one search over `Cities`, `Stations`, `Lines`, the
+  catalog and the regional packs, with `Search` matching the words
 - `Transitmaps.Agencies` + `Agencies.Worker` — the feed index the map draws
   from, the on-demand download queue, progress broadcasts, weekly refresh,
   and retiring hand-curated copies
@@ -299,6 +319,7 @@ per station (see Departures).
   updates in a GTFS Realtime feed) and `Realtime.Tfl` — live times, cached
   while stations are open
 - `TransitmapsWeb.MapLive` + `assets/js/transit_map.js` — LiveView page and
-  MapLibre hook. One floating menu filters what the map shows (agencies,
-  modes, station names and stop markers, places). The view is kept in the
+  MapLibre hook. A column at the top left holds the search box and the
+  Filters menu, which filters what the map shows (agencies, modes, station
+  names and stop markers, places). The view is kept in the
   URL hash (`#map=zoom/lat/lon`) so it can be shared

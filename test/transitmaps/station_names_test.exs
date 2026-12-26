@@ -114,10 +114,21 @@ defmodule Transitmaps.StationNamesTest do
       assert StationNames.display("Barstow Amtrak Bus Stop") == "Barstow Amtrak Bus Stop"
     end
 
+    test "drops the state before New York's train hall" do
+      assert StationNames.display("Ny Moynihan Train Hall At Penn Station") ==
+               "Moynihan Train Hall At Penn Station"
+
+      assert StationNames.display("Ny Ellebjerg") == "Ny Ellebjerg"
+    end
+
     test "writes a name in capitals in title case" do
       assert StationNames.display("NEWARK PENN STATION") == "Newark Penn Station"
       assert StationNames.display("GLEN ROCK MAIN LINE") == "Glen Rock Main Line"
       assert StationNames.display("KÖLN HBF") == "Köln Hbf"
+      assert StationNames.display("22ND STREET LIGHT RAIL STATION") == "22nd Street"
+      assert StationNames.display("PARIS GARE DE L'EST") == "Paris Gare De L'est"
+      assert StationNames.display("MIDDLETOWN NY") == "Middletown NY"
+      assert StationNames.display("MLK DRIVE LIGHT RAIL STATION") == "MLK Drive"
       # Too short to be a name in capitals: an abbreviation.
       assert StationNames.display("EWR") == "EWR"
       assert StationNames.display("UMBC") == "UMBC"

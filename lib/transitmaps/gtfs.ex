@@ -173,7 +173,8 @@ defmodule Transitmaps.Gtfs do
   end
 
   # Groups of `{stop, name key}`, each name's words worked out once.
-  defp group_stations(stations) do
+  @doc false
+  def group_stations(stations) do
     stations
     |> Enum.map(&{&1, StationNames.key(&1.name)})
     |> cluster_colocated(@station_merge_km, &elem(&1, 0), &one_station?/2)

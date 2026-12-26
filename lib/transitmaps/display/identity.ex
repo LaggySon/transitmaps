@@ -33,9 +33,8 @@ defmodule Transitmaps.Display.Identity do
   """
   def line_index(routes) do
     entries =
-      for {category, agency, color, group} <- groups(routes),
-          name = line_name(category, agency, group),
-          drawn = %{name: name, agency: agency, category: category, color: color},
+      for {line, group} <- line_routes(routes),
+          drawn = Map.delete(line, :long_name),
           key <- Enum.flat_map(group, &index_keys/1),
           uniq: true,
           do: {key, drawn}
@@ -44,6 +43,20 @@ defmodule Transitmaps.Display.Identity do
     for {key, [drawn]} <- Enum.group_by(entries, &elem(&1, 0), &elem(&1, 1)),
         into: %{},
         do: {key, drawn}
+  end
+
+  @doc """
+  Each drawn line with the `routes` it is made of, as
+  `{%{name, agency, category, color, long_name}, routes}`.
+  """
+  def line_routes(routes) do
+    for {category, agency, color, group} <- groups(routes) do
+      name = line_name(category, agency, group)
+      long_name = shared_long_name(group, name, agency)
+
+      {%{name: name, agency: agency, category: category, color: color, long_name: long_name},
+       group}
+    end
   end
 
   @doc """
@@ -117,7 +130,7 @@ defmodule Transitmaps.Display.Identity do
       category: category,
       agency: agency,
       name: name,
-      long_name: telling(shared(group, & &1.long_name), [name, agency]),
+      long_name: shared_long_name(group, name, agency),
       color: color,
       text_color: shared(group, & &1.text_color) || "#FFFFFF",
       geometry: %{
@@ -126,6 +139,9 @@ defmodule Transitmaps.Display.Identity do
       }
     }
   end
+
+  defp shared_long_name(group, name, agency),
+    do: telling(shared(group, & &1.long_name), [name, agency])
 
   # A long name is worth showing only when it says something: not the line's
   # name or agency again, nor just "line" (Rotterdam's "lijn").

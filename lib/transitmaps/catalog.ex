@@ -12,7 +12,7 @@ defmodule Transitmaps.Catalog do
 
   use GenServer
 
-  alias Transitmaps.Search
+  alias Transitmaps.{Finder, Search}
   require Logger
 
   alias Transitmaps.Catalog.Countries
@@ -55,22 +55,39 @@ defmodule Transitmaps.Catalog do
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @doc """
-  Agencies whose name or place contains every word of `query`, best
-  matches first (see `Transitmaps.Search`), then names that start with the
-  query.
+  Every agency matching `words`, as `{rank, entry}` (`Finder.rank/3`), in
+  no particular order. `opts` are `Search.score/3`'s and the map's `view:`.
   """
-  def search(query, limit \\ 20) do
-    words = Search.words(query)
-
-    feeds()
-    |> Enum.filter(&Search.match?(words, &1.search_index))
-    |> Enum.sort_by(
-      &{Search.rank(words, &1.search_index), not label_starts?(&1, words), &1.label}
-    )
-    |> Enum.take(limit)
+  def matches(words, opts \\ []) do
+    for {score, feed} <- Search.scored(words, feeds(), & &1.search_index, opts) do
+      near = Finder.near_area(opts[:view], feed.bounds)
+      {Finder.rank(score, near, Search.whole?(words, feed.search_index)), feed}
+    end
   end
 
-  defp label_starts?(feed, [word | _]), do: String.starts_with?(Search.fold(feed.label), word)
+  @doc """
+  The agencies whose area has the middle of `view` in it, the smallest area
+  first; when none has, those whose area overlaps the view. The ones whose id
+  is in `except` don't count.
+  """
+  def covering(view, except \\ MapSet.new(), limit \\ 8)
+
+  def covering(nil, _except, _limit), do: []
+
+  def covering(view, except, limit) do
+    {lat, lon} = Finder.middle(view)
+    bounded = Enum.filter(feeds(), &(&1.bounds && not MapSet.member?(except, &1.id)))
+
+    found =
+      case Enum.filter(bounded, &Finder.contains?(&1.bounds, lat, lon)) do
+        [] -> Enum.filter(bounded, &Finder.overlaps?(&1.bounds, view))
+        around -> around
+      end
+
+    found |> Enum.sort_by(&{area(&1.bounds), &1.label}) |> Enum.take(limit)
+  end
+
+  defp area([[west, south], [east, north]]), do: (east - west) * (north - south)
 
   @doc "The catalog entry with `id`, or nil."
   def get(id), do: Enum.find(feeds(), &(&1.id == id))
@@ -180,8 +197,30 @@ defmodule Transitmaps.Catalog do
       url:
         if(row["id"] in @shaped, do: @shaped_url <> row["id"] <> ".zip", else: row["urls.latest"]),
       source_url: presence(row["urls.direct_download"]),
+      bounds: bounds(row),
       search_index: Search.index([label, place])
     }
+  end
+
+  # Where the feed's stops are, as the catalog measured them. A box wider than
+  # half the world is a feed with a stray stop, and says nothing.
+  defp bounds(row) do
+    with {:ok, south} <- degrees(row["location.bounding_box.minimum_latitude"]),
+         {:ok, north} <- degrees(row["location.bounding_box.maximum_latitude"]),
+         {:ok, west} <- degrees(row["location.bounding_box.minimum_longitude"]),
+         {:ok, east} <- degrees(row["location.bounding_box.maximum_longitude"]),
+         true <- south < north and west < east and east - west <= 180 do
+      [[west, south], [east, north]]
+    else
+      _ -> nil
+    end
+  end
+
+  defp degrees(value) do
+    case Float.parse(value || "") do
+      {number, ""} -> {:ok, number}
+      _ -> :error
+    end
   end
 
   defp present?(value), do: presence(value) != nil

@@ -32,82 +32,428 @@ defmodule TransitmapsWeb.MapLiveTest do
     refute has_element?(view, "#map-menu")
   end
 
-  describe "agencies" do
+  @london [[-0.6, 51.3], [0.4, 51.7]]
+
+  defp report_view(view, feeds, bounds) do
+    view
+    |> element("#transit-map")
+    |> render_hook("view", %{"feeds" => feeds, "bounds" => bounds})
+  end
+
+  defp search(view, query) do
+    view |> form("#search-form", search: %{query: query}) |> render_change()
+  end
+
+  defp focus_search(view), do: view |> element("#search-input") |> render_focus()
+
+  # As the box's hook does, with what the field says.
+  defp close_search(view, text),
+    do: render_hook(view, "close-search", %{"search" => %{"query" => text}})
+
+  defp pick(view, key), do: view |> element("#result-#{key}") |> render_click()
+
+  defp station_key(view) do
+    [key] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#search-options [id^='result-station-']")
+      |> LazyHTML.attribute("phx-value-key")
+      |> Enum.take(1)
+
+    key
+  end
+
+  test "the search box is always there and the menu has no search of its own", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#search-form[role='search'] #search-input[role='combobox']")
+    assert has_element?(view, "#search-input[aria-expanded='false']")
+    refute has_element?(view, "#search-results")
+    refute has_element?(view, "#search-status", ~r/\S/)
+
+    view |> element("#map-menu-button") |> render_click()
+    refute has_element?(view, "#map-menu input")
+    refute has_element?(view, "#search-menu")
+    assert has_element?(view, "#map-menu #agency-menu #packages-toggle")
+  end
+
+  test "the results and the filters are never open together", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> element("#map-menu-button") |> render_click()
+    focus_search(view)
+    assert has_element?(view, "#search-results #search-options[role='listbox']")
+    assert has_element?(view, "#search-input[aria-expanded='true']")
+    refute has_element?(view, "#map-menu")
+
+    view |> element("#map-menu-button") |> render_click()
+    assert has_element?(view, "#map-menu")
+    refute has_element?(view, "#search-results")
+
+    focus_search(view)
+    close_search(view, "")
+    refute has_element?(view, "#search-results")
+  end
+
+  test "text still on its way when the results close doesn't open them again", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Escape comes before "nairobi" is searched for.
+    search(view, "nai")
+    close_search(view, "nairobi")
+    search(view, "nairobi")
+    refute has_element?(view, "#search-results")
+
+    # So does a click on a result, and the text after it is only kept.
+    focus_search(view)
+    view |> element("#search-group-city [role='option']", "Nairobi") |> render_click()
+    search(view, "nairobi k")
+    refute has_element?(view, "#search-results")
+    assert has_element?(view, "#search-input[value='nairobi k']")
+
+    # Once the box is used again, typing opens it.
+    focus_search(view)
+    close_search(view, "nairobi k")
+    search(view, "nairobi")
+    assert has_element?(view, "#search-results")
+  end
+
+  test "keeps the text over a lost connection, with the results closed", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#search-form[phx-auto-recover='recover-search']")
+
+    render_hook(view, "recover-search", %{"search" => %{"query" => "euston"}})
+    assert has_element?(view, "#search-input[value='euston']")
+    refute has_element?(view, "#search-results")
+  end
+
+  test "spaces alone are an empty box, and very long text is cut", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    search(view, "   ")
+    assert has_element?(view, "#search-results", "Loading the stations in view")
+    refute has_element?(view, "#search-clear")
+
+    render_hook(view, "search", %{"search" => %{"query" => String.duplicate("a ", 5_000)}})
+
+    [value] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#search-input")
+      |> LazyHTML.attribute("value")
+
+    assert String.length(value) == 100
+  end
+
+  test "clearing the box lists what is nearby again", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    search(view, "zzzzqq")
+    assert has_element?(view, "#search-empty", "Nothing matches “zzzzqq”")
+    assert has_element?(view, "#search-status", "No results")
+
+    view |> element("#search-clear") |> render_click()
+    refute has_element?(view, "#search-clear")
+    assert has_element?(view, "#search-results", "Loading the stations in view")
+  end
+
+  test "picking a city flies to it, and submitting takes the first result", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> form("#search-form", search: %{query: "nairobi"}) |> render_submit()
+
+    assert_push_event(view, "fly-to", %{bounds: [[_, _], [_, _]]})
+    assert_push_event(view, "search-picked", %{})
+    refute has_element?(view, "#search-results")
+
+    focus_search(view)
+    assert has_element?(view, "#search-group-city [role='option']", "Nairobi")
+  end
+
+  describe "searching downloaded agencies" do
     @describetag :capture_log
 
+    import Ecto.Query, only: [from: 2]
+
+    alias Transitmaps.{GtfsFixture, Repo}
+    alias Transitmaps.Gtfs.{Feed, Importer, Stop}
+
+    setup do
+      GtfsFixture.write!("tmp/fixtures/tiny-gtfs.zip")
+      on_exit(fn -> File.rm("tmp/fixtures/tiny-gtfs.zip") end)
+      {:ok, feed} = Importer.import_feed("gb-rail", "tmp/fixtures/tiny-gtfs.zip")
+      %{feed: feed}
+    end
+
+    test "picking a station opens it on the map", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "station 2")
+      assert has_element?(view, "#search-group-station [role='option']", "Station 2")
+      assert has_element?(view, "#search-status", "result")
+
+      pick(view, station_key(view))
+      assert_push_event(view, "show-station", %{name: "Station 2", lng: lng, lat: lat})
+      assert is_float(lng) and is_float(lat)
+      refute has_element?(view, "#search-results")
+    end
+
+    test "picking what is switched off switches it on", %{conn: conn, feed: feed} do
+      {:ok, view, _html} = live(conn, ~p"/?modes=bus&hide=#{feed.id}")
+
+      search(view, "station 2")
+      pick(view, station_key(view))
+
+      assert_push_event(view, "categories-changed", %{enabled: enabled})
+      assert Enum.sort(enabled) == ["bus", "rail"]
+      assert_push_event(view, "agencies-hidden", %{hidden: []})
+      assert_push_event(view, "show-station", %{})
+      assert has_element?(view, ~s{#transit-map[data-hidden='[]']})
+    end
+
+    test "picking a station leaves a hidden agency hidden when another is there", %{
+      conn: conn,
+      feed: feed
+    } do
+      trams = Repo.insert!(%Feed{name: "search-trams", label: "Trams"})
+
+      [station] = Repo.all(from s in Stop, where: s.feed_id == ^feed.id and s.name == "Station 2")
+
+      Repo.insert!(%Stop{
+        feed_id: trams.id,
+        stop_id: "t2",
+        name: "Station 2",
+        lon: station.lon,
+        lat: station.lat,
+        categories: ["tram"],
+        lines: []
+      })
+
+      # Trams are on, but nobody on show runs any there.
+      {:ok, view, _html} = live(conn, ~p"/?modes=tram&hide=#{trams.id}")
+      search(view, "station 2")
+      pick(view, station_key(view))
+
+      assert_push_event(view, "categories-changed", %{enabled: enabled})
+      assert Enum.sort(enabled) == ["rail", "tram"]
+      refute_push_event(view, "agencies-hidden", %{})
+    end
+
+    test "an open search finds the stations listed since", %{conn: conn, feed: feed} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "zzyzx")
+      assert has_element?(view, "#search-empty")
+
+      Repo.insert!(%Stop{
+        feed_id: feed.id,
+        stop_id: "late",
+        name: "Zzyzx",
+        lon: -0.2,
+        lat: 51.6,
+        categories: ["rail"],
+        lines: []
+      })
+
+      send(view.pid, :search_lists_changed)
+      assert has_element?(view, "#search-group-station [role='option']", "Zzyzx")
+    end
+
+    test "picking a line frames it", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "t1")
+      view |> element("#search-group-line [role='option']") |> render_click()
+
+      assert_push_event(view, "show-line", %{
+        name: "T1",
+        category: "rail",
+        bounds: [[_, _], [_, _]]
+      })
+    end
+
+    test "picking an agency on the map flies to it", %{conn: conn, feed: feed} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "national rail")
+      refute has_element?(view, "#result-agency-on-map-#{feed.id}", "Add")
+      pick(view, "agency-on-map-#{feed.id}")
+
+      assert_push_event(view, "fly-to", %{bounds: [[_, _], [_, _]]})
+      refute has_element?(view, "#add-dialog")
+    end
+
+    test "an empty box lists the stations in view", %{conn: conn, feed: feed} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      focus_search(view)
+      assert has_element?(view, "#search-results", "Loading the stations in view…")
+
+      report_view(view, [feed.id], @london)
+      assert has_element?(view, "#search-group-station-title", "Stations in view")
+      assert has_element?(view, "#search-group-station-title .ui-num", "3")
+      assert has_element?(view, "#search-group-station [role='option']", "National Rail · T1")
+      refute has_element?(view, "#search-group-station [role='option']", "London")
+
+      pick(view, station_key(view))
+      assert_push_event(view, "show-station", %{})
+    end
+  end
+
+  describe "adding agencies" do
+    @describetag :capture_log
+
+    alias Transitmaps.Agencies
     alias Transitmaps.GtfsFixture
-    alias Transitmaps.Gtfs.Importer
 
     setup do
       GtfsFixture.write!("tmp/fixtures/tiny-gtfs.zip")
       on_exit(fn -> File.rm("tmp/fixtures/tiny-gtfs.zip") end)
     end
 
-    test "finds an agency, downloads it, and flies there when it lands", %{conn: conn} do
+    test "asks before downloading, and says when it is on the map", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/")
-      view |> element("#map-menu-button") |> render_click()
 
-      view |> form("#agency-search", agency: %{query: "tiny"}) |> render_change()
-      assert has_element?(view, "#agency-result-mdb-9001", "Add")
+      search(view, "tiny")
+      assert has_element?(view, "#result-agency-mdb-9001", "Add…")
 
-      view |> element("#agency-result-mdb-9001 button") |> render_click()
-      assert has_element?(view, "#agency-result-mdb-9001", "Waiting")
+      pick(view, "agency-mdb-9001")
+      assert has_element?(view, "#add-dialog #add-dialog-title", "Add Tiny Rail?")
+      assert has_element?(view, "#add-dialog", "Every visitor sees what is added.")
+      refute has_element?(view, "#search-results")
+      refute Agencies.get_import("mdb-9001")
+
+      view |> element("#add-cancel") |> render_click()
+      refute has_element?(view, "#add-dialog")
+      refute Agencies.get_import("mdb-9001")
+
+      # Closing the dialog gives the field its focus back.
+      focus_search(view)
+      pick(view, "agency-mdb-9001")
+      view |> element("#add-confirm", "Add agency") |> render_click()
+      refute has_element?(view, "#add-dialog")
+      assert %{status: "queued"} = Agencies.get_import("mdb-9001")
+
+      notice = "#download-notice #download-agency-mdb-9001"
+      assert has_element?(view, notice <> "[data-status='progress']", "Downloading Tiny Rail…")
+
+      focus_search(view)
+      assert has_element?(view, "#result-agency-mdb-9001[aria-disabled='true']", "Waiting")
+      pick(view, "agency-mdb-9001")
+      assert has_element?(view, "#search-results")
 
       # The worker is off in tests; run the queued download the way it would.
-      Transitmaps.Agencies.run_import("mdb-9001")
+      Agencies.run_import("mdb-9001")
 
-      assert_push_event(view, "feeds-changed", %{feeds: [%{id: feed_id}]})
-      assert_push_event(view, "fly-to", %{bounds: [[_, _], [_, _]]})
+      # Waits for the view to have handled the news.
+      render(view)
+      assert_push_event(view, "feeds-changed", %{feeds: [%{id: _}]})
+      assert has_element?(view, notice <> "[data-status='success']", "Tiny Rail is on the map.")
+      # The map stays where it was until asked.
+      refute_push_event(view, "fly-to", %{})
 
-      view |> form("#agency-search", agency: %{query: "tiny"}) |> render_change()
-      view |> element("#agency-result-mdb-9001 button", "Show") |> render_click()
-      assert_push_event(view, "fly-to", %{bounds: _bounds})
-      assert is_integer(feed_id)
+      view |> element(notice <> " button", "Show on map") |> render_click()
+      assert_push_event(view, "fly-to", %{bounds: _})
+
+      view |> element(notice <> " button[aria-label='Dismiss']") |> render_click()
+      refute has_element?(view, "#download-notice")
     end
 
-    test "adds a regional pack in one go and shows it once it lands", %{conn: conn} do
-      for zip <- ~w(tmp/fixtures/bart.zip tmp/fixtures/ac-transit.zip) do
-        GtfsFixture.write!(zip, stops: [{-122.27, 37.80}, {-122.40, 37.79}])
-        on_exit(fn -> File.rm(zip) end)
-      end
+    test "adds nothing twice when another visitor was first", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "tiny")
+      pick(view, "agency-mdb-9001")
+
+      {:ok, _import} = Agencies.request("mdb-9001")
+      Agencies.run_import("mdb-9001")
+
+      # The click was on its way when the dialog lost its button.
+      assert has_element?(view, "#add-dialog-title", "Nothing left to add")
+      refute has_element?(view, "#add-confirm")
+      render_hook(view, "confirm-add", %{})
+
+      assert has_element?(view, "#add-error", "Another visitor has just added it.")
+      refute has_element?(view, "#download-notice")
+      assert %{status: "ready"} = Agencies.get_import("mdb-9001")
+    end
+
+    test "says why a download failed, and offers to try again", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "broken")
+      pick(view, "agency-mdb-9002")
+      view |> element("#add-confirm") |> render_click()
+      Agencies.run_import("mdb-9002")
+
+      notice = "#download-agency-mdb-9002[role='alert']"
+      assert has_element?(view, notice, "Broken Buses could not be downloaded: ")
+
+      view |> element(notice <> " button", "Retry") |> render_click()
+      assert has_element?(view, "#add-failure", "could not be downloaded")
+      assert has_element?(view, "#add-confirm", "Retry download")
+    end
+
+    test "adds a pack from the menu, counting its agencies", %{conn: conn} do
+      GtfsFixture.write!("tmp/fixtures/bart.zip", stops: [{-122.27, 37.80}, {-122.40, 37.79}])
+      on_exit(fn -> File.rm("tmp/fixtures/bart.zip") end)
 
       {:ok, view, _html} = live(conn, ~p"/")
       view |> element("#map-menu-button") |> render_click()
-
-      refute has_element?(view, "#packages")
       view |> element("#packages-toggle") |> render_click()
       assert has_element?(view, "#packages-North_America #package-bay-area", "2 agencies")
-      view |> element("#package-bay-area button", "Add") |> render_click()
-      assert_push_event(view, "fly-to", %{bounds: [[-122.8, 37.15], [-121.6, 38.15]]})
-      assert has_element?(view, "#package-bay-area", "0/2")
 
-      Transitmaps.Agencies.run_import("mdb-53")
-      Transitmaps.Agencies.run_import("mdb-2455")
-      assert has_element?(view, "#package-bay-area button", "Show")
+      view |> element("#add-package-bay-area") |> render_click()
+      assert has_element?(view, "#add-dialog-title", "Add 2 agencies?")
+      assert has_element?(view, "#add-members li", "Bay Area Rapid Transit")
+      refute Agencies.get_import("mdb-53")
 
-      # Search finds packs by the cities they cover.
-      view |> form("#agency-search", agency: %{query: "oakland"}) |> render_change()
-      view |> element("#package-result-bay-area button", "Show") |> render_click()
-      refute has_element?(view, "#map-menu")
+      view |> element("#add-confirm", "Add 2 agencies") |> render_click()
+      refute_push_event(view, "fly-to", %{})
+
+      assert has_element?(
+               view,
+               "#download-package-bay-area",
+               "Downloading San Francisco Bay Area: 0 of 2 agencies"
+             )
+
+      assert has_element?(view, "#package-bay-area [role='progressbar']", "0/2")
+
+      # One member's download lands, the other's file is missing.
+      Agencies.run_import("mdb-53")
+      assert has_element?(view, "#download-package-bay-area", "1 of 2 agencies")
+      Agencies.run_import("mdb-2455")
+
+      assert has_element?(
+               view,
+               "#download-package-bay-area[data-status='success']",
+               "San Francisco Bay Area is on the map. 1 of 2 agencies could not be downloaded."
+             )
     end
 
-    test "finds a station and flies to it", %{conn: conn} do
-      {:ok, _feed} = Importer.import_feed("gb-rail", "tmp/fixtures/tiny-gtfs.zip")
+    test "a pack's dialog says which members are already on the map", %{conn: conn} do
+      GtfsFixture.write!("tmp/fixtures/bart.zip", stops: [{-122.27, 37.80}, {-122.40, 37.79}])
+      on_exit(fn -> File.rm("tmp/fixtures/bart.zip") end)
+      {:ok, _import} = Agencies.request("mdb-53")
+      Agencies.run_import("mdb-53")
+
       {:ok, view, _html} = live(conn, ~p"/")
       view |> element("#map-menu-button") |> render_click()
+      view |> element("#packages-toggle") |> render_click()
+      view |> element("#add-package-bay-area", "Add rest") |> render_click()
 
-      view |> form("#agency-search", agency: %{query: "station 2"}) |> render_change()
-      assert has_element?(view, "#station-results #station-result-0", "Station 2")
-      assert has_element?(view, "#station-result-0", "National Rail")
+      assert has_element?(view, "#add-dialog-title", "Add 1 agency?")
+      assert has_element?(view, "#add-members li", "On the map")
 
-      view |> element("#station-result-0 button", "Show") |> render_click()
-      assert_push_event(view, "show-station", %{name: "Station 2", lng: lng, lat: lat})
-      assert is_float(lng) and is_float(lat)
-      refute has_element?(view, "#map-menu")
+      view |> element("#add-confirm", "Add 1 agency") |> render_click()
+      assert %{status: "queued"} = Agencies.get_import("mdb-2455")
+      assert %{status: "ready"} = Agencies.get_import("mdb-53")
     end
 
     test "lists the agencies in view, each of which can be hidden", %{conn: conn} do
-      {:ok, feed} = Importer.import_feed("gb-rail", "tmp/fixtures/tiny-gtfs.zip")
+      {:ok, feed} = Transitmaps.Gtfs.Importer.import_feed("gb-rail", "tmp/fixtures/tiny-gtfs.zip")
       {:ok, view, _html} = live(conn, ~p"/")
 
       view |> element("#transit-map") |> render_hook("view", %{"feeds" => [feed.id]})
@@ -120,11 +466,6 @@ defmodule TransitmapsWeb.MapLiveTest do
       view |> element(toggle) |> render_click()
       assert has_element?(view, toggle <> "[aria-checked='false']")
       assert_push_event(view, "agencies-hidden", %{hidden: [_]})
-
-      # Hand-curated agencies aren't in the catalog but are still found.
-      view |> form("#agency-search", agency: %{query: "national"}) |> render_change()
-      assert has_element?(view, "#agency-result-on-map-#{feed.id}", "Show")
-      view |> form("#agency-search", agency: %{query: ""}) |> render_change()
 
       # Nothing in view: the list says so and the modes have nothing to count.
       view |> element("#transit-map") |> render_hook("view", %{"feeds" => []})
@@ -141,8 +482,12 @@ defmodule TransitmapsWeb.MapLiveTest do
     view |> element("#transit-map") |> render_hook("view", %{"feeds" => []})
     assert has_element?(view, "#view-summary", "0 agencies")
 
+    search(view, "victoria")
+    close_search(view, "victoria")
+
     view |> element("#empty-view-search") |> render_click()
-    assert has_element?(view, "#map-menu #agency-search")
+    assert has_element?(view, "#search-results")
+    assert has_element?(view, "#search-input[value='']")
     assert_push_event(view, "focus-search", %{})
     refute has_element?(view, "#empty-view")
   end

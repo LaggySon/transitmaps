@@ -3,7 +3,11 @@ defmodule Transitmaps.CatalogTest do
   # (see `config/test.exs`).
   use ExUnit.Case, async: true
 
-  alias Transitmaps.Catalog
+  alias Transitmaps.{Catalog, Search}
+
+  defp found(query) do
+    query |> Search.words() |> Catalog.matches() |> Enum.sort() |> Enum.map(&elem(&1, 1).id)
+  end
 
   test "keeps only live feeds that download without a key, each download once" do
     ids = Enum.map(Catalog.feeds(), & &1.id)
@@ -30,12 +34,24 @@ defmodule Transitmaps.CatalogTest do
     refute "mdb-9101" in Enum.map(Catalog.feeds(), & &1.id), "live feeds aren't agencies to add"
   end
 
+  test "knows where an agency is when the catalog says" do
+    assert %{bounds: nil} = Catalog.get("mdb-437")
+    assert Catalog.covering([[-72.0, 42.0], [-70.0, 43.0]]) == []
+
+    # In Iceland: the middle is only in the coaches' area, the edge in the
+    # trams' as well.
+    view = [[-21.8, 64.1], [-18.0, 65.5]]
+    assert [%{id: "mdb-9201", bounds: [[-25.0, 63.0], [-13.0, 67.0]]}] = Catalog.covering(view)
+    assert [%{id: "mdb-9202"}] = Catalog.covering(view, MapSet.new(["mdb-9201"]))
+    assert Catalog.covering(view, MapSet.new(["mdb-9201", "mdb-9202"])) == []
+  end
+
   test "searches by any words of the name or place, name matches first" do
-    assert [%{id: "mdb-437"}] = Catalog.search("mbta")
-    assert [%{id: "mdb-437"}] = Catalog.search("boston transportation")
-    assert Catalog.search("tiny") |> Enum.map(& &1.id) == ["mdb-9001"]
-    assert Catalog.search("england") |> Enum.map(& &1.id) == ["mdb-9001"]
-    assert Catalog.search("   ") == []
-    assert Catalog.search("atlantis") == []
+    assert found("mbta") == ["mdb-437"]
+    assert found("boston transportation") == ["mdb-437"]
+    assert found("tiny") == ["mdb-9001"]
+    assert found("england") == ["mdb-9001"]
+    assert found("   ") == []
+    assert found("atlantis") == []
   end
 end

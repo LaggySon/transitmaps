@@ -549,3 +549,72 @@ test("a station served by two modes is named once", async ({page}) => {
     )
     .toEqual(["metro-station-labels"])
 })
+
+// The search box works from the keyboard alone: "/" reaches it, the arrows
+// point at a result and Enter takes it. Escape closes the results first, and
+// leaves an open station alone.
+test("finds a station without a mouse", async ({page}) => {
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+  const input = page.locator("#search-input")
+
+  await page.keyboard.press("/")
+  await expect(input).toBeFocused()
+  await expect(input).toHaveAttribute("aria-expanded", "true")
+
+  // In one piece, so only the whole word is searched for.
+  await page.keyboard.insertText("euston")
+  await expect(page.locator("#search-status")).toContainText("result")
+  const first = page.locator("#search-options [role=option]").first()
+  await expect(first).toHaveAttribute("id", /^result-station-/)
+  await page.keyboard.press("ArrowDown")
+  await expect(first).toHaveAttribute("aria-selected", "true")
+  await expect(input).toHaveAttribute("aria-activedescendant", await first.getAttribute("id"))
+
+  await page.keyboard.press("Enter")
+  await expect(page.locator("#search-results")).toHaveCount(0)
+  await expect(input).not.toBeFocused()
+  const popup = page.locator(".maplibregl-popup")
+  await expect(popup).toBeVisible({timeout: 30_000})
+
+  await page.keyboard.press("/")
+  await expect(page.locator("#search-results")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(page.locator("#search-results")).toHaveCount(0)
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue("euston")
+  await expect(popup).toBeVisible()
+
+  // Enter straight after typing, before the list has arrived, takes the first
+  // result, and the results stay closed.
+  await input.fill("paddington")
+  await page.keyboard.press("Enter")
+  await expect(popup).toContainText("Paddington", {timeout: 30_000})
+  await expect(input).not.toBeFocused()
+  await expect(page.locator("#search-results")).toHaveCount(0)
+})
+
+// Nothing is downloaded by picking an agency: a dialog asks first, and
+// closing it gives focus back.
+test("returns focus when the add dialog is cancelled", async ({page}) => {
+  const input = page.locator("#search-input")
+  await page.locator("#map-menu-button").click()
+  await page.locator("#packages-toggle").click()
+  const add = page.locator("#add-package-southern-california")
+  await add.click()
+
+  const dialog = page.locator("#add-dialog")
+  await expect(dialog).toBeVisible()
+  await expect(page.locator("#add-cancel")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveCount(0)
+  await expect(add).toBeFocused()
+  await expect(page.locator("#map-menu")).toBeVisible()
+
+  // From the search, focus goes back to the box.
+  await input.fill("southern california")
+  await page.locator("#result-package-southern-california").click()
+  await expect(dialog).toBeVisible()
+  await page.locator("#add-cancel").click()
+  await expect(dialog).toHaveCount(0)
+  await expect(input).toBeFocused()
+})

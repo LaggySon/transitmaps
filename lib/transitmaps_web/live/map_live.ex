@@ -1,29 +1,25 @@
 defmodule TransitmapsWeb.MapLive do
   use TransitmapsWeb, :live_view
 
-  alias Transitmaps.Agencies
-  alias Transitmaps.Catalog
+  alias Transitmaps.{Agencies, Catalog, Cities, Finder, Lines}
   alias Transitmaps.Gtfs.RouteTypes
-  alias Transitmaps.Packages
-  alias Transitmaps.Search
-  alias Transitmaps.Stations
 
   @mode_groups [
     {"rail", "Rail",
      [
-       {"metro", "Metro", "Underground and subway"},
-       {"tram", "Tram", "Light rail and streetcar"},
-       {"rail", "National Rail", "Regional and commuter rail"},
-       {"intercity", "Intercity", "Long-distance and high-speed"}
+       {"metro", RouteTypes.label("metro"), "Underground and subway"},
+       {"tram", RouteTypes.label("tram"), "Light rail and streetcar"},
+       {"rail", RouteTypes.label("rail"), "Regional and commuter rail"},
+       {"intercity", RouteTypes.label("intercity"), "Long-distance and high-speed"}
      ]},
     {"road", "Road",
      [
-       {"bus", "Bus", "Local bus services"},
-       {"coach", "Coach", "Intercity road services"}
+       {"bus", RouteTypes.label("bus"), "Local bus services"},
+       {"coach", RouteTypes.label("coach"), "Intercity road services"}
      ]},
     {"water", "Water",
      [
-       {"ferry", "Ferry", "Passenger boat services"}
+       {"ferry", RouteTypes.label("ferry"), "Passenger boat services"}
      ]}
   ]
 
@@ -58,6 +54,9 @@ defmodule TransitmapsWeb.MapLive do
   }
   @visual_testing Mix.env() in [:dev, :test]
 
+  # No name is longer; the server searches no more than this of what it is sent.
+  @max_query 100
+
   # The visual suite mocks the GeoJSON API, so it draws one stand-in agency
   # covering the opening view instead of whatever the dev database holds.
   @visual_feeds [
@@ -74,7 +73,10 @@ defmodule TransitmapsWeb.MapLive do
   def mount(params, _session, socket) do
     visual_test? = params["visual_test"] == "1" and @visual_testing
 
-    if connected?(socket) and not visual_test?, do: Agencies.subscribe()
+    if connected?(socket) and not visual_test? do
+      Agencies.subscribe()
+      Finder.subscribe()
+    end
 
     feeds = if visual_test?, do: @visual_feeds, else: Agencies.list_feeds()
     packages = Agencies.packages()
@@ -93,16 +95,21 @@ defmodule TransitmapsWeb.MapLive do
      |> assign(:details, list_param(params["details"], @details, @default_details))
      |> assign(:places, list_param(params["places"], @place_ids, @place_ids))
      |> assign(:hidden, id_param(params["hide"]))
-     |> assign(:agency_form, to_form(%{"query" => ""}, as: :agency))
-     |> assign(:results, [])
+     |> assign(:search_form, search_form(""))
+     |> assign(:search_open?, false)
+     # The last thing the box was used for was taking a result.
+     |> assign(:picked?, false)
+     |> assign(:results, %{groups: [], close?: false})
+     |> assign(:nearby, %{stations: {0, []}})
      |> assign(:packages, packages)
-     |> assign(:package_results, [])
-     |> assign(:station_results, [])
      |> assign(:packages_open?, false)
      |> assign(:imports, package_imports)
-     |> assign(:requested, MapSet.new())
-     |> assign(:agency_error, nil)
+     # What this visitor has asked to download, newest first.
+     |> assign(:requests, [])
+     # What the confirmation dialog is about, while it is open.
+     |> assign(:adding, nil)
      # Nothing is in view until the map says what it shows.
+     |> assign(:view, nil)
      |> assign(:view_known?, false)
      |> assign_feeds(feeds, [])}
   end
@@ -150,70 +157,66 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   # The map reports which agencies overlap what is on screen; the menu's
-  # mode counts and agency list follow it.
-  def handle_event("view", %{"feeds" => feed_ids}, socket) when is_list(feed_ids) do
-    {:noreply,
-     socket
-     |> assign(:view_known?, true)
-     |> assign_feeds(socket.assigns.feeds, feed_ids)}
+  # mode counts and agency list follow it, and so does an empty search box.
+  def handle_event("view", %{"feeds" => feed_ids} = params, socket) when is_list(feed_ids) do
+    view = view_param(params["bounds"])
+    moved? = view != socket.assigns.view
+
+    socket =
+      socket
+      |> assign(:view, view)
+      |> assign(:view_known?, true)
+      |> assign_feeds(socket.assigns.feeds, feed_ids)
+
+    {:noreply, if(moved?, do: look_around(socket), else: socket)}
   end
 
-  def handle_event("search-agencies", %{"agency" => %{"query" => query}}, socket) do
-    results = on_map_matches(socket.assigns.feeds, query) ++ Catalog.search(query)
-    package_ids = MapSet.new(Packages.search(query), & &1.id)
+  def handle_event("open-search", _params, socket), do: {:noreply, open_search(socket)}
 
-    {:noreply,
-     socket
-     |> assign(:agency_form, to_form(%{"query" => query}, as: :agency))
-     |> assign(:results, results)
-     |> assign(:package_results, Enum.filter(socket.assigns.packages, &(&1.id in package_ids)))
-     |> assign(:station_results, Stations.search(query))
-     |> update(:imports, &Map.merge(&1, Agencies.imports(Enum.map(results, fn r -> r.id end))))
-     |> assign(:agency_error, nil)}
+  # The field's text comes along, as it may not have been searched for yet:
+  # when it is, it is no change that would open the results again.
+  def handle_event("close-search", %{"search" => %{"query" => query}}, socket) do
+    {:noreply, assign(socket, search_form: search_form(query), search_open?: false)}
   end
 
-  # A pack lands agency by agency, so the map goes there straight away and
-  # draws each one as it arrives.
-  def handle_event("add-package", %{"id" => package_id}, socket) do
-    case Agencies.request_package(package_id) do
-      {:ok, feed_imports} ->
-        {:noreply,
-         socket
-         |> update(:imports, &Map.merge(&1, Map.new(feed_imports, fn i -> {i.catalog_id, i} end)))
-         |> assign(:agency_error, nil)
-         |> fly_to_package(package_id)}
+  # A closed box opens when its text changes to something, so that clearing
+  # the field or leaving it doesn't bring the results back. Neither does text
+  # that was still on its way when a result was taken.
+  def handle_event("search", %{"search" => %{"query" => query}}, socket) do
+    %{search_form: old, search_open?: open?, picked?: picked?} = socket.assigns
+    form = search_form(query)
+    typed? = form[:query].value not in ["", old[:query].value]
 
-      {:error, :busy} ->
-        {:noreply,
-         assign(socket, :agency_error, "The download queue is full. Try again in a few minutes.")}
+    socket = assign(socket, :search_form, form)
 
-      {:error, _reason} ->
-        {:noreply, assign(socket, :agency_error, "This pack cannot be downloaded.")}
+    {:noreply, if(open? or (typed? and not picked?), do: open_search(socket), else: socket)}
+  end
+
+  # After a lost connection the field still has its text, which is no reason
+  # to open the results.
+  def handle_event("recover-search", %{"search" => %{"query" => query}}, socket) do
+    {:noreply, assign(socket, :search_form, search_form(query))}
+  end
+
+  # Enter before an option is chosen takes the first result of exactly what
+  # was submitted, which may not have been searched for yet.
+  def handle_event("search-first", %{"search" => %{"query" => query}}, socket) do
+    socket = socket |> assign(:search_form, search_form(query)) |> open_search()
+
+    case query(socket.assigns) != "" && shown(socket.assigns) do
+      [result | _] -> {:noreply, pick(socket, result)}
+      _ -> {:noreply, socket}
     end
   end
 
-  # The map jumps to the station and opens its details once its stops land.
-  def handle_event("show-station", %{"index" => index}, socket) do
-    case Integer.parse(index) do
-      {index, ""} when index >= 0 ->
-        case Enum.at(socket.assigns.station_results, index) do
-          nil ->
-            {:noreply, socket}
+  def handle_event("clear-search", _params, socket) do
+    {:noreply, socket |> assign(:search_form, search_form("")) |> open_search()}
+  end
 
-          station ->
-            {:noreply,
-             socket
-             |> assign(:menu_open?, false)
-             |> push_event("show-station", %{
-               lng: station.lon,
-               lat: station.lat,
-               name: station.stop_name,
-               title: station.name
-             })}
-        end
-
-      _ ->
-        {:noreply, socket}
+  def handle_event("pick", %{"key" => key}, socket) do
+    case Enum.find(shown(socket.assigns), &(&1.key == key)) do
+      nil -> {:noreply, socket}
+      result -> {:noreply, pick(socket, result)}
     end
   end
 
@@ -225,34 +228,51 @@ defmodule TransitmapsWeb.MapLive do
     {:noreply, socket |> assign(:menu_open?, false) |> fly_to_package(package_id)}
   end
 
-  def handle_event("add-agency", %{"id" => catalog_id}, socket) do
-    case Agencies.request(catalog_id) do
-      {:ok, feed_import} ->
+  def handle_event("ask-package", %{"id" => package_id}, socket) do
+    {:noreply, ask(socket, :package, package_id)}
+  end
+
+  def handle_event("cancel-add", _params, socket) do
+    {:noreply, assign(socket, :adding, nil)}
+  end
+
+  # The only thing that queues a download, and only of what the dialog offers.
+  def handle_event("confirm-add", _params, %{assigns: %{adding: %{} = adding}} = socket) do
+    %{feeds: feeds, imports: imports} = socket.assigns
+
+    case request(adding, wanted(adding.catalog_ids, feeds, imports)) do
+      {:ok, feed_imports} ->
+        imports = Map.new(feed_imports, &{&1.catalog_id, &1})
+
         {:noreply,
          socket
-         |> update(:imports, &Map.put(&1, catalog_id, feed_import))
-         |> update(:requested, &MapSet.put(&1, catalog_id))
-         |> assign(:agency_error, nil)}
+         |> update(:imports, &Map.merge(&1, imports))
+         |> update(:requests, &remember(&1, adding))
+         |> assign(:adding, nil)}
 
-      {:error, :busy} ->
-        {:noreply,
-         assign(socket, :agency_error, "The download queue is full. Try again in a few minutes.")}
-
-      {:error, _reason} ->
-        {:noreply, assign(socket, :agency_error, "This agency cannot be downloaded.")}
+      {:error, reason} ->
+        error = request_error(adding.kind, reason)
+        {:noreply, assign(socket, :adding, %{adding | error: error})}
     end
   end
 
-  def handle_event("show-agency", %{"id" => id}, socket) do
-    case Enum.find(socket.assigns.feeds, &(to_string(&1.id) == id)) do
-      nil ->
-        {:noreply, socket}
+  def handle_event("confirm-add", _params, socket), do: {:noreply, socket}
 
-      feed ->
-        {:noreply,
-         socket
-         |> assign(:menu_open?, false)
-         |> push_event("fly-to", %{bounds: feed.bounds})}
+  def handle_event("dismiss-download", %{"key" => key}, socket) do
+    {:noreply, update(socket, :requests, &Enum.reject(&1, fn r -> r.key == key end))}
+  end
+
+  def handle_event("show-download", %{"key" => key}, socket) do
+    case Enum.find(socket.assigns.requests, &(&1.key == key)) do
+      nil -> {:noreply, socket}
+      request -> {:noreply, show_download(socket, request)}
+    end
+  end
+
+  def handle_event("retry-download", %{"key" => key}, socket) do
+    case Enum.find(socket.assigns.requests, &(&1.key == key)) do
+      nil -> {:noreply, socket}
+      request -> {:noreply, ask(socket, request.kind, request.id)}
     end
   end
 
@@ -262,28 +282,37 @@ defmodule TransitmapsWeb.MapLive do
       {feed_id, ""} ->
         hidden = toggle_member(socket.assigns.hidden, feed_id)
 
-        {:noreply,
-         socket
-         |> assign(:hidden, hidden)
-         |> push_event("agencies-hidden", %{hidden: MapSet.to_list(hidden)})
-         |> push_url_state()}
+        {:noreply, put_hidden(socket, hidden)}
 
       _ ->
         {:noreply, socket}
     end
   end
 
-  # From the empty-view prompt: open the menu with the search focused.
+  # From the empty-view prompt: an empty box, with what is near the view.
   def handle_event("search-here", _params, socket) do
-    {:noreply, socket |> assign(:menu_open?, true) |> push_event("focus-search", %{})}
+    {:noreply,
+     socket
+     |> assign(:search_form, search_form(""))
+     |> open_search()
+     |> push_event("focus-search", %{})}
   end
 
   def handle_event("toggle-menu", _params, socket) do
-    {:noreply, update(socket, :menu_open?, &(!&1))}
+    open? = not socket.assigns.menu_open?
+
+    {:noreply,
+     socket
+     |> assign(:menu_open?, open?)
+     |> update(:search_open?, &(&1 and not open?))}
   end
 
   def handle_event("close-menu", _params, socket) do
     {:noreply, assign(socket, :menu_open?, false)}
+  end
+
+  def handle_event("close-panels", _params, socket) do
+    {:noreply, assign(socket, menu_open?: false, search_open?: false)}
   end
 
   @impl true
@@ -292,26 +321,282 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   # An agency finished downloading (or was replaced). Every map picks up the
-  # new index; the visitor who asked for it is flown there.
+  # new index, and an open search says so; no map moves.
   def handle_info(:feeds_changed, socket) do
     feeds = Agencies.list_feeds()
-    arrived = Enum.filter(feeds, &MapSet.member?(socket.assigns.requested, &1.catalog_id))
 
     socket =
       socket
       |> assign_feeds(feeds, socket.assigns.in_view)
       |> push_event("feeds-changed", %{feeds: map_feeds(feeds)})
-      |> update(:requested, fn requested ->
-        Enum.reduce(arrived, requested, &MapSet.delete(&2, &1.catalog_id))
-      end)
 
-    socket =
-      case arrived do
-        [feed | _] -> push_event(socket, "fly-to", %{bounds: feed.bounds})
-        [] -> socket
+    {:noreply, if(socket.assigns.search_open?, do: open_search(socket), else: socket)}
+  end
+
+  # The lists that search looks through follow a moment after an agency.
+  def handle_info(:search_lists_changed, socket) do
+    {:noreply, if(socket.assigns.search_open?, do: open_search(socket), else: socket)}
+  end
+
+  # -- the search box ------------------------------------------------------------
+
+  defp search_form(query),
+    do: to_form(%{"query" => String.slice(query, 0, @max_query)}, as: :search)
+
+  defp max_query, do: @max_query
+
+  defp query(assigns), do: String.trim(assigns.search_form[:query].value)
+
+  # Opens the results (and closes Filters), with what the box's text finds.
+  defp open_search(socket) do
+    socket = assign(socket, menu_open?: false, search_open?: true, picked?: false)
+
+    case query(socket.assigns) do
+      "" ->
+        look_around(socket)
+
+      query ->
+        found =
+          Finder.search(query, %{
+            view: socket.assigns.view,
+            feeds: socket.assigns.feeds,
+            packages: socket.assigns.packages
+          })
+
+        socket
+        |> assign(:results, found)
+        |> load_imports(Enum.flat_map(found.groups, & &1.results))
+    end
+  end
+
+  # What an open, empty box lists. Nothing is worked out until the map has
+  # said what it shows.
+  defp look_around(socket) do
+    %{search_open?: open?, view: view, feeds: feeds} = socket.assigns
+
+    if open? and view != nil and query(socket.assigns) == "" do
+      nearby =
+        Finder.nearby(
+          %{view: view, feeds: feeds},
+          MapSet.to_list(socket.assigns.enabled),
+          socket.assigns.hidden
+        )
+
+      socket
+      |> assign(:nearby, nearby)
+      |> load_imports(Map.get(nearby, :agencies, []))
+    else
+      socket
+    end
+  end
+
+  defp load_imports(socket, results) do
+    case for %{kind: :agency, entry: entry} <- results, do: entry.id do
+      [] -> socket
+      ids -> update(socket, :imports, &Map.merge(&1, Agencies.imports(ids)))
+    end
+  end
+
+  # The results on show, in the order they are listed.
+  defp shown(assigns) do
+    if query(assigns) == "" do
+      {_count, stations} = assigns.nearby.stations
+      stations ++ Map.get(assigns.nearby, :agencies, [])
+    else
+      Enum.flat_map(assigns.results.groups, & &1.results)
+    end
+  end
+
+  # How a result that can be downloaded stands.
+  defp standing(%{kind: :agency, entry: entry}, feeds, imports) do
+    cond do
+      feed = result_feed(entry, feeds) -> {:on_map, feed}
+      in_flight?(imports[entry.id]) -> {:downloading, imports[entry.id]}
+      match?(%{status: "failed"}, imports[entry.id]) -> {:failed, imports[entry.id]}
+      true -> :add
+    end
+  end
+
+  defp standing(%{kind: :package, entry: package}, feeds, imports) do
+    case package_progress(package, feeds, imports) do
+      %{pending: pending} = progress when pending > 0 -> {:downloading, progress}
+      %{ready: 0, failed: failed, total: failed} when failed > 0 -> {:failed, nil}
+      %{ready: ready, failed: failed, total: total} when ready + failed == total -> {:on_map, nil}
+      _ -> :add
+    end
+  end
+
+  defp standing(_result, _feeds, _imports), do: nil
+
+  # A picked result closes the panel and takes the map there, or asks before
+  # downloading it.
+  defp pick(socket, %{kind: :city, entry: city}) do
+    socket |> picked() |> push_event("fly-to", %{bounds: Cities.bounds(city)})
+  end
+
+  defp pick(socket, %{kind: :station, entry: station}) do
+    socket
+    |> picked()
+    |> reveal(station.served)
+    |> push_event("show-station", %{
+      lng: station.lon,
+      lat: station.lat,
+      name: station.stop_name,
+      title: station.name
+    })
+  end
+
+  defp pick(socket, %{kind: :line, entry: line}) do
+    socket = socket |> picked() |> reveal([{line.feed_id, line.category}])
+
+    case Lines.bounds(line) do
+      nil ->
+        socket
+
+      bounds ->
+        line = Map.take(line, [:name, :agency, :category, :color])
+        push_event(socket, "show-line", Map.put(line, :bounds, bounds))
+    end
+  end
+
+  defp pick(socket, %{kind: kind, entry: entry} = result) do
+    case standing(result, socket.assigns.feeds, socket.assigns.imports) do
+      {:downloading, _} -> socket
+      {:on_map, feed} when kind == :agency -> show_feeds(picked(socket), [feed], feed.bounds)
+      {:on_map, _} -> show_package(picked(socket), entry)
+      _ -> socket |> picked() |> ask(kind, entry.id)
+    end
+  end
+
+  defp picked(socket) do
+    socket |> assign(search_open?: false, picked?: true) |> push_event("search-picked", %{})
+  end
+
+  # What was picked has to be visible. `served` says which agency runs which
+  # mode there, as `{feed_id, category}`: agencies that are all hidden are
+  # shown again, and when those on show run no mode that is on, their modes
+  # are switched on.
+  defp reveal(socket, served) do
+    %{enabled: enabled, hidden: hidden} = socket.assigns
+    served = Enum.filter(served, fn {_feed_id, category} -> category in @mode_ids end)
+
+    {socket, shown} =
+      case Enum.reject(served, fn {feed_id, _category} -> MapSet.member?(hidden, feed_id) end) do
+        [] when served != [] ->
+          {put_hidden(socket, MapSet.reject(hidden, &List.keymember?(served, &1, 0))), served}
+
+        shown ->
+          {socket, shown}
       end
 
-    {:noreply, socket}
+    modes = MapSet.new(shown, &elem(&1, 1))
+
+    if modes == MapSet.new() or not MapSet.disjoint?(modes, enabled),
+      do: socket,
+      else: put_enabled(socket, MapSet.union(enabled, modes))
+  end
+
+  defp show_feeds(socket, feeds, bounds) do
+    socket =
+      reveal(
+        socket,
+        for(feed <- feeds, category <- Map.keys(feed.counts), do: {feed.id, category})
+      )
+
+    # A catalog agency may say nothing about where it is.
+    if bounds, do: push_event(socket, "fly-to", %{bounds: bounds}), else: socket
+  end
+
+  defp show_package(socket, package) do
+    members = Enum.filter(socket.assigns.feeds, &(&1.catalog_id in package.catalog_ids))
+    show_feeds(socket, members, package.bounds)
+  end
+
+  # -- adding agencies -----------------------------------------------------------
+
+  # Opens the dialog that says what would be downloaded.
+  defp ask(socket, :agency, catalog_id) do
+    case Catalog.get(catalog_id) do
+      nil ->
+        socket
+
+      entry ->
+        socket
+        |> update(:imports, &Map.merge(&1, Agencies.imports([catalog_id])))
+        |> assign(:adding, %{
+          kind: :agency,
+          id: catalog_id,
+          label: entry.label,
+          place: entry.place,
+          catalog_ids: [catalog_id],
+          error: nil
+        })
+    end
+  end
+
+  defp ask(socket, :package, package_id) do
+    case Enum.find(socket.assigns.packages, &(&1.id == package_id)) do
+      nil ->
+        socket
+
+      package ->
+        assign(socket, :adding, %{
+          kind: :package,
+          id: package_id,
+          label: package.label,
+          place: package.label,
+          members: for(id <- package.catalog_ids, do: {id, Catalog.get(id).label}),
+          catalog_ids: package.catalog_ids,
+          error: nil
+        })
+    end
+  end
+
+  # Those that are neither on the map nor on their way there.
+  defp wanted(catalog_ids, feeds, imports) do
+    on_map = MapSet.new(feeds, & &1.catalog_id)
+    Enum.reject(catalog_ids, &(MapSet.member?(on_map, &1) or in_flight?(imports[&1])))
+  end
+
+  # Another visitor may have added it while the dialog was open.
+  defp request(_adding, []), do: {:error, :nothing_left}
+
+  defp request(%{kind: :agency, id: id}, _wanted) do
+    with {:ok, feed_import} <- Agencies.request(id), do: {:ok, [feed_import]}
+  end
+
+  defp request(%{kind: :package, id: id}, wanted), do: Agencies.request_package(id, wanted)
+
+  defp request_error(_kind, :busy), do: "The download queue is full. Try again in a few minutes."
+
+  defp request_error(_kind, reason) when reason in [:on_map, :nothing_left],
+    do: "Another visitor has just added it."
+
+  defp request_error(:agency, _reason), do: "This agency cannot be downloaded."
+  defp request_error(:package, _reason), do: "This pack cannot be downloaded."
+
+  # Asking again for the same thing replaces what was said about it.
+  defp remember(requests, adding) do
+    request =
+      adding
+      |> Map.take([:kind, :id, :label, :catalog_ids])
+      |> Map.put(:key, "#{adding.kind}-#{adding.id}")
+
+    [request | Enum.reject(requests, &(&1.key == request.key))]
+  end
+
+  defp show_download(socket, %{kind: :package, id: id}) do
+    case Enum.find(socket.assigns.packages, &(&1.id == id)) do
+      nil -> socket
+      package -> show_package(socket, package)
+    end
+  end
+
+  defp show_download(socket, %{id: catalog_id}) do
+    case Enum.find(socket.assigns.feeds, &(&1.catalog_id == catalog_id)) do
+      nil -> socket
+      feed -> show_feeds(socket, [feed], feed.bounds)
+    end
   end
 
   defp assign_feeds(socket, feeds, in_view_ids) do
@@ -331,18 +616,6 @@ defmodule TransitmapsWeb.MapLive do
       visible_feeds: visible,
       counts: counts
     )
-  end
-
-  # Hand-curated agencies aren't in the catalog, so search finds them among
-  # what is already on the map, shaped like catalog results.
-  defp on_map_matches(feeds, query) do
-    words = Search.words(query)
-
-    for feed <- feeds,
-        is_nil(feed.catalog_id),
-        Search.match?(words, Search.index([feed.label])) do
-      %{id: "on-map-#{feed.id}", label: feed.label, place: "On the map", feed_id: feed.id}
-    end
   end
 
   # Packs come grouped by region; the menu heads each group once.
@@ -395,6 +668,13 @@ defmodule TransitmapsWeb.MapLive do
     |> push_url_state()
   end
 
+  defp put_hidden(socket, hidden) do
+    socket
+    |> assign(:hidden, hidden)
+    |> push_event("agencies-hidden", %{hidden: MapSet.to_list(hidden)})
+    |> push_url_state()
+  end
+
   defp put_places(socket, places) do
     socket
     |> assign(:places, places)
@@ -438,6 +718,13 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   defp list_param(_value, _allowed, default), do: MapSet.new(default)
+
+  # The map's view as `[[west, south], [east, north]]`, or nil.
+  defp view_param([[west, south], [east, north]])
+       when is_number(west) and is_number(south) and is_number(east) and is_number(north),
+       do: [[west, south], [east, north]]
+
+  defp view_param(_bounds), do: nil
 
   defp id_param(value) when is_binary(value) do
     for part <- String.split(value, ",", trim: true),
@@ -569,7 +856,7 @@ defmodule TransitmapsWeb.MapLive do
         </div>
 
         <div
-          :if={@view_known? and @visible_feeds == [] and not @menu_open?}
+          :if={@view_known? and @visible_feeds == [] and not @menu_open? and not @search_open?}
           id="empty-view"
           class="ui-panel tm-empty-view"
           role="status"
@@ -585,127 +872,95 @@ defmodule TransitmapsWeb.MapLive do
           </button>
         </div>
 
+        <.download_notices requests={@requests} feeds={@feeds} imports={@imports} />
+
         <%!--
-          The one menu: everything in it filters what the map shows. It opens
-          under its button at the map's top-left corner, and closes on Escape
-          or a click anywhere else.
+          One column at the map's top-left corner: the search box and the
+          Filters button, with the results or the filters below. A click
+          anywhere else closes them, and so does Escape.
         --%>
         <div
           id="map-menu-root"
-          phx-click-away={@menu_open? && "close-menu"}
-          phx-window-keydown={@menu_open? && "close-menu"}
+          phx-hook="SearchBox"
+          phx-click-away={((@menu_open? or @search_open?) and is_nil(@adding)) && "close-panels"}
+          phx-window-keydown={(@menu_open? and is_nil(@adding)) && "close-menu"}
           phx-key="Escape"
-          class="tm-menu-root"
+          class="tm-side"
         >
-          <button
-            id="map-menu-button"
-            type="button"
-            phx-click="toggle-menu"
-            aria-expanded={to_string(@menu_open?)}
-            aria-controls="map-menu"
-            class="ui-button ui-button--compact tm-on-map"
-          >
-            Filters
-            <span :if={hidden_count(assigns) > 0} class="tm-menu-count">
-              · {hidden_count(assigns)} off
-            </span>
-          </button>
+          <div class="tm-side-bar">
+            <.form
+              for={@search_form}
+              id="search-form"
+              role="search"
+              class="tm-search-box"
+              phx-change="search"
+              phx-submit="search-first"
+              phx-auto-recover="recover-search"
+            >
+              <.input
+                field={@search_form[:query]}
+                id="search-input"
+                type="search"
+                label="Search"
+                role="combobox"
+                aria-expanded={to_string(@search_open?)}
+                aria-controls="search-options"
+                aria-autocomplete="list"
+                aria-keyshortcuts="/"
+                placeholder="King's Cross, Paris"
+                phx-focus="open-search"
+                phx-debounce="150"
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                enterkeyhint="search"
+                maxlength={max_query()}
+                class="tm-search"
+              />
+              <button
+                :if={query(assigns) != ""}
+                id="search-clear"
+                type="button"
+                phx-click="clear-search"
+                aria-label="Clear the search"
+                class="ui-button ui-button--ghost ui-button--small"
+              >
+                <.icon name="close" />
+              </button>
+            </.form>
+            <button
+              id="map-menu-button"
+              type="button"
+              phx-click="toggle-menu"
+              aria-expanded={to_string(@menu_open?)}
+              aria-controls="map-menu"
+              class="ui-button ui-button--compact tm-on-map"
+            >
+              Filters
+              <span :if={hidden_count(assigns) > 0} class="tm-menu-count">
+                · {hidden_count(assigns)} off
+              </span>
+            </button>
+          </div>
+
+          <p id="search-status" class="ui-sr-only" role="status">
+            {if @search_open? and query(assigns) != "", do: results_label(length(shown(assigns)))}
+          </p>
+
+          <.search_results
+            :if={@search_open?}
+            text={@search_form[:query].value}
+            query={query(assigns)}
+            results={@results}
+            nearby={@nearby}
+            view?={@view != nil}
+            feeds={@feeds}
+            imports={@imports}
+          />
 
           <section :if={@menu_open?} id="map-menu" aria-label="Map filters" class="tm-menu">
-            <section id="search-menu" class="tm-menu-section" aria-labelledby="search-menu-title">
-              <h2 id="search-menu-title" class="ui-panel-title">Search</h2>
-              <.form
-                for={@agency_form}
-                id="agency-search"
-                phx-change="search-agencies"
-                phx-submit="search-agencies"
-              >
-                <.input
-                  field={@agency_form[:query]}
-                  type="search"
-                  aria-label="Search stations and agencies"
-                  aria-keyshortcuts="/"
-                  placeholder="King's Cross, MBTA, Paris"
-                  autocomplete="off"
-                  autocapitalize="none"
-                  spellcheck="false"
-                  enterkeyhint="search"
-                  phx-debounce="250"
-                  class="tm-search"
-                />
-              </.form>
-
-              <div
-                :if={@agency_error}
-                id="agency-error"
-                class="ui-notice"
-                data-status="failure"
-                role="alert"
-              >
-                {@agency_error}
-              </div>
-
-              <%= if searching?(@agency_form) do %>
-                <h3 :if={@station_results != []} class="ui-label tm-subhead">Stations</h3>
-                <ul :if={@station_results != []} id="station-results" class="tm-list">
-                  <li
-                    :for={{station, index} <- Enum.with_index(@station_results)}
-                    id={"station-result-#{index}"}
-                    class="tm-row"
-                  >
-                    <span class="tm-row-text">
-                      <span class="ui-row-name ui-clamp" title={station.name}>{station.name}</span>
-                      <span class="tm-row-meta ui-truncate">{modes_label(station.categories)}</span>
-                    </span>
-                    <button
-                      type="button"
-                      phx-click="show-station"
-                      phx-value-index={index}
-                      class="ui-button ui-button--quiet ui-button--small tm-row-action"
-                    >
-                      Show
-                    </button>
-                  </li>
-                </ul>
-                <h3 :if={@package_results != []} class="ui-label tm-subhead">Regional packs</h3>
-                <ul :if={@package_results != []} id="package-results" class="tm-list">
-                  <.package_row
-                    :for={package <- @package_results}
-                    id={"package-result-#{package.id}"}
-                    package={package}
-                    progress={package_progress(package, @feeds, @imports)}
-                  />
-                </ul>
-                <h3 :if={@results != []} class="ui-label tm-subhead">Agencies</h3>
-                <ul id="agency-results" class="tm-list" aria-live="polite">
-                  <li
-                    :for={entry <- @results}
-                    id={"agency-result-#{dom_key(entry.id)}"}
-                    class="tm-row"
-                  >
-                    <span class="tm-row-text">
-                      <span class="ui-row-name ui-clamp" title={entry.label}>{entry.label}</span>
-                      <.agency_meta entry={entry} feed_import={@imports[entry.id]} />
-                    </span>
-                    <.agency_action
-                      entry={entry}
-                      feed={result_feed(entry, @feeds)}
-                      feed_import={@imports[entry.id]}
-                    />
-                  </li>
-                </ul>
-                <p
-                  :if={@results == [] and @package_results == [] and @station_results == []}
-                  id="agency-results-empty"
-                  class="ui-empty"
-                >
-                  Nothing matches “{@agency_form[:query].value}”. Try a station, an operator or a city.
-                </p>
-              <% end %>
-            </section>
-
             <section
-              :if={not searching?(@agency_form)}
               id="agency-menu"
               class="tm-menu-section"
               aria-labelledby="agency-menu-title"
@@ -854,6 +1109,8 @@ defmodule TransitmapsWeb.MapLive do
           </section>
         </div>
 
+        <.add_dialog :if={@adding} adding={@adding} feeds={@feeds} imports={@imports} />
+
         <div id="map-control-stack" class="tm-controls">
           <div class="tm-control-group" role="group" aria-label="Zoom">
             <button
@@ -919,17 +1176,7 @@ defmodule TransitmapsWeb.MapLive do
   defp routes_label(count), do: "#{format_count(count)} routes"
 
   # "Metro · National Rail", in the menu's words for each mode.
-  defp modes_label(categories) do
-    labels =
-      for {_group, _label, modes} <- @mode_groups,
-          {cat, label, _} <- modes,
-          into: %{},
-          do: {cat, label}
-
-    Enum.map_join(categories, " · ", &Map.get(labels, &1, &1))
-  end
-
-  defp searching?(form), do: form[:query].value not in [nil, ""]
+  defp modes_label(categories), do: Enum.map_join(categories, " · ", &RouteTypes.label/1)
 
   # How many of the things the menu switches are off right now, so a closed
   # menu still says the map isn't showing everything.
@@ -989,63 +1236,375 @@ defmodule TransitmapsWeb.MapLive do
     """
   end
 
-  attr :entry, :map, required: true
-  attr :feed_import, :any, default: nil
+  attr :text, :string, required: true, doc: "the field's text these results are for"
+  attr :query, :string, required: true
+  attr :results, :map, required: true
+  attr :nearby, :map, required: true
+  attr :view?, :boolean, required: true
+  attr :feeds, :list, required: true
+  attr :imports, :map, required: true
 
-  # Where a result serves, or why its last download failed.
-  defp agency_meta(assigns) do
+  # What the box's text finds, or, while it is empty, what is near the view.
+  defp search_results(assigns) do
+    {count, stations} = assigns.nearby.stations
+    agencies = Map.get(assigns.nearby, :agencies, [])
+
+    groups =
+      cond do
+        assigns.query != "" ->
+          assigns.results.groups
+
+        not assigns.view? ->
+          []
+
+        stations != [] ->
+          rows = Enum.map(stations, &in_view_row/1)
+          [%{kind: :station, label: "Stations in view", count: count, results: rows}]
+
+        agencies != [] ->
+          [%{kind: :agency, label: "Agencies for this area", results: agencies}]
+
+        true ->
+          []
+      end
+
+    assigns =
+      assign(assigns,
+        groups: groups,
+        more: if(assigns.query == "" and assigns.view?, do: count - length(stations), else: 0)
+      )
+
     ~H"""
-    <%= if match?(%{status: "failed"}, @feed_import) do %>
-      <span class="tm-row-meta ui-hint--error ui-truncate" title={@feed_import.error}>
-        Download failed{if @feed_import.error, do: ": #{@feed_import.error}", else: "."}
-      </span>
-    <% else %>
-      <span class="tm-row-meta ui-truncate" title={@entry.place}>{@entry.place}</span>
-    <% end %>
+    <section id="search-results" aria-label="Search" data-query={@text} class="tm-menu tm-results">
+      <p :if={@query != "" and @results.close?} class="ui-hint tm-results-note">
+        No exact match. Close spellings:
+      </p>
+      <div id="search-options" role="listbox" aria-label="Search results">
+        <div
+          :for={group <- @groups}
+          id={"search-group-#{group.kind}"}
+          role="group"
+          aria-labelledby={"search-group-#{group.kind}-title"}
+          class="tm-group"
+        >
+          <div
+            id={"search-group-#{group.kind}-title"}
+            class="ui-label tm-group-title"
+            role="presentation"
+          >
+            <span>{group.label}</span>
+            <span :if={group[:count]} class="ui-num">{format_count(group.count)}</span>
+          </div>
+          <.option
+            :for={result <- group.results}
+            result={result}
+            standing={standing(result, @feeds, @imports)}
+          />
+        </div>
+      </div>
+      <p :if={@more > 0} class="ui-hint tm-results-note">
+        Zoom in to list the other {format_count(@more)}.
+      </p>
+      <%= cond do %>
+        <% @query != "" and @groups == [] -> %>
+          <p id="search-empty" class="ui-empty">
+            Nothing matches “{@query}”. Try a station, a line, a city or an agency.
+          </p>
+        <% @query == "" and not @view? -> %>
+          <p class="ui-loading" role="status">Loading the stations in view…</p>
+        <% @groups == [] -> %>
+          <p id="search-empty" class="ui-empty">
+            No agency is known here. Search for a city or an agency.
+          </p>
+        <% true -> %>
+      <% end %>
+    </section>
     """
   end
 
-  attr :entry, :map, required: true
-  attr :feed, :map, default: nil
-  attr :feed_import, :any, default: nil
+  attr :result, :map, required: true
+  attr :standing, :any, required: true
 
-  # The one thing a search result offers: show it, wait for it, or get it.
-  defp agency_action(assigns) do
+  # One result is one row and one action.
+  defp option(assigns) do
     ~H"""
-    <%= cond do %>
-      <% in_flight?(@feed_import) -> %>
-        <.import_badge feed_import={@feed_import} />
-      <% @feed -> %>
+    <div
+      id={"result-" <> dom_key(@result.key)}
+      role="option"
+      aria-selected="false"
+      aria-disabled={match?({:downloading, _}, @standing) && "true"}
+      phx-click="pick"
+      phx-value-key={@result.key}
+      class="tm-option"
+    >
+      <span class="tm-row-text">
+        <span class="tm-option-name" title={@result.name}>
+          <span
+            :if={@result.kind == :line}
+            class="tm-swatch-line"
+            style={@result.entry.color && "--swatch: #{@result.entry.color}"}
+            aria-hidden="true"
+          >
+          </span>
+          <span class="ui-truncate">{@result.name}</span>
+        </span>
+        <span class="tm-row-meta ui-truncate" title={@result.meta}>{@result.meta}</span>
+      </span>
+      <%= case @standing do %>
+        <% :add -> %>
+          <span class="tm-option-word tm-row-action">Add…</span>
+        <% {:downloading, %{total: total, ready: ready}} -> %>
+          <.pack_progress ready={ready} total={total} />
+        <% {state, %{} = feed_import} when state in [:downloading, :failed] -> %>
+          <.import_badge feed_import={feed_import} />
+        <% {:failed, nil} -> %>
+          <.import_badge feed_import={%{status: "failed"}} />
+        <% _ -> %>
+      <% end %>
+    </div>
+    """
+  end
+
+  # In the list of stations in view the city goes without saying.
+  defp in_view_row(%{entry: station} = result) do
+    lines = Enum.join(station.line_names, ", ")
+
+    meta =
+      [modes_label(station.categories), lines] |> Enum.reject(&(&1 == "")) |> Enum.join(" · ")
+
+    %{result | meta: meta}
+  end
+
+  defp results_label(0), do: "No results"
+  defp results_label(1), do: "1 result"
+  defp results_label(count), do: "#{format_count(count)} results"
+
+  attr :requests, :list, required: true
+  attr :feeds, :list, required: true
+  attr :imports, :map, required: true
+
+  # How the downloads this visitor asked for are going, at the top of the map.
+  defp download_notices(assigns) do
+    ~H"""
+    <div
+      :if={@requests != []}
+      id="download-notice"
+      phx-hook=".DownloadNotices"
+      phx-mounted={JS.ignore_attributes(["style"])}
+      tabindex="-1"
+      class="tm-download-notices"
+    >
+      <.download_notice
+        :for={request <- @requests}
+        request={request}
+        state={download_state(request, @feeds, @imports)}
+      />
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".DownloadNotices">
+      // The map's own failure notice takes the same place; these go under it,
+      // and the map's loading status under these (`--tm-notices`).
+      export default {
+        mounted() {
+          const notice = document.querySelector("[data-map-notice]")
+          this.place = () => {
+            const height = notice?.offsetHeight
+            this.el.style.marginTop = height ? `calc(${height}px + var(--space-3))` : ""
+            document.documentElement.style.setProperty("--tm-notices", `${this.el.offsetHeight}px + var(--space-3)`)
+          }
+          this.observer = new ResizeObserver(this.place)
+          this.observer.observe(this.el)
+          if (notice) this.observer.observe(notice)
+          this.place()
+        },
+        updated() {
+          this.place()
+        },
+        destroyed() {
+          this.observer.disconnect()
+          document.documentElement.style.removeProperty("--tm-notices")
+        },
+      }
+    </script>
+    """
+  end
+
+  attr :request, :map, required: true
+  attr :state, :any, required: true
+
+  defp download_notice(assigns) do
+    ~H"""
+    <div
+      id={"download-#{dom_key(@request.key)}"}
+      class="ui-notice"
+      data-status={elem(@state, 0)}
+      role={if elem(@state, 0) == :failure, do: "alert", else: "status"}
+    >
+      <span class="tm-notice-text">{elem(@state, 1)}</span>
+      <span class="ui-button-group ui-notice-end">
         <button
+          :if={elem(@state, 0) == :success}
           type="button"
-          phx-click="show-agency"
-          phx-value-id={@feed.id}
-          class="ui-button ui-button--quiet ui-button--small tm-row-action"
+          phx-click="show-download"
+          phx-value-key={@request.key}
+          class="ui-button ui-button--small"
         >
-          Show
+          Show on map
         </button>
-      <% match?(%{status: "failed"}, @feed_import) -> %>
         <button
+          :if={elem(@state, 0) == :failure}
           type="button"
-          phx-click="add-agency"
-          phx-value-id={@entry.id}
-          phx-disable-with="Retrying…"
-          class="ui-button ui-button--small tm-row-action"
+          phx-click="retry-download"
+          phx-value-key={@request.key}
+          class="ui-button ui-button--small"
         >
           Retry
         </button>
-      <% true -> %>
         <button
           type="button"
-          phx-click="add-agency"
-          phx-value-id={@entry.id}
-          phx-disable-with="Adding…"
-          class="ui-button ui-button--small tm-row-action"
+          phx-click="dismiss-download"
+          phx-value-key={@request.key}
+          class="ui-button ui-button--ghost ui-button--small"
+          aria-label="Dismiss"
         >
-          + Add
+          <.icon name="close" />
         </button>
-    <% end %>
+      </span>
+    </div>
     """
+  end
+
+  # The state role and the words of a download. It is over once every agency
+  # asked for is on the map or has been turned away.
+  defp download_state(request, feeds, imports) do
+    %{ready: ready, failed: failed, total: total} = package_progress(request, feeds, imports)
+
+    cond do
+      ready + failed < total and request.kind == :package ->
+        {:progress, "Downloading #{request.label}: #{ready} of #{agencies_label(total)}"}
+
+      ready + failed < total ->
+        {:progress, "Downloading #{request.label}…"}
+
+      ready == 0 ->
+        reason = failure_reason(request.catalog_ids, imports)
+        {:failure, "#{request.label} could not be downloaded#{reason}"}
+
+      failed > 0 ->
+        {:success,
+         "#{request.label} is on the map. " <>
+           "#{failed} of #{agencies_label(total)} could not be downloaded."}
+
+      true ->
+        {:success, "#{request.label} is on the map."}
+    end
+  end
+
+  # ": the first reason given", ending the sentence.
+  defp failure_reason(catalog_ids, imports) do
+    case Enum.find_value(catalog_ids, &failed_because(imports[&1])) do
+      nil -> "."
+      reason -> ": " <> String.trim_trailing(reason, ".") <> "."
+    end
+  end
+
+  defp failed_because(%{status: "failed", error: error}), do: error
+  defp failed_because(_feed_import), do: nil
+
+  attr :adding, :map, required: true
+  attr :feeds, :list, required: true
+  attr :imports, :map, required: true
+
+  # What would be downloaded, asked before anything is (DESIGN.md section
+  # 12.5): it is added for every visitor.
+  defp add_dialog(assigns) do
+    %{adding: adding, feeds: feeds, imports: imports} = assigns
+    progress = package_progress(adding, feeds, imports)
+    wanted = length(wanted(adding.catalog_ids, feeds, imports))
+
+    {title, action} =
+      case {adding.kind, wanted} do
+        {_kind, 0} -> {"Nothing left to add", nil}
+        {:agency, _} -> {"Add #{adding.label}?", "Add agency"}
+        {:package, _} -> {"Add #{agencies_label(wanted)}?", "Add #{agencies_label(wanted)}"}
+      end
+
+    assigns =
+      assign(assigns,
+        title: title,
+        action: action && if(progress.failed > 0, do: "Retry download", else: action),
+        failure:
+          progress.failed > 0 &&
+            failure_text(adding, progress, failure_reason(adding.catalog_ids, imports)),
+        downloaded: MapSet.new(feeds, & &1.catalog_id)
+      )
+
+    ~H"""
+    <dialog
+      id="add-dialog"
+      class="ui-dialog tm-add-dialog"
+      phx-hook="ModalDialog"
+      phx-mounted={JS.ignore_attributes(["open"])}
+      data-cancel="cancel-add"
+      data-next="#download-notice"
+      aria-labelledby="add-dialog-title"
+    >
+      <div class="ui-dialog-header">
+        <h2 id="add-dialog-title" class="ui-dialog-title">{@title}</h2>
+      </div>
+      <div class="ui-dialog-body tm-add-body">
+        <div :if={@failure} id="add-failure" class="ui-notice" data-status="failure" role="alert">
+          {@failure}
+        </div>
+        <div :if={@adding.error} id="add-error" class="ui-notice" data-status="failure" role="alert">
+          {@adding.error}
+        </div>
+        <p>{@adding.place}</p>
+        <ul
+          :if={@adding.kind == :package}
+          id="add-members"
+          class="tm-list tm-add-list"
+          tabindex="0"
+          aria-label="Agencies"
+        >
+          <li :for={{catalog_id, label} <- @adding.members} class="tm-add-member">
+            <span class="ui-truncate" title={label}>{label}</span>
+            <span class="ui-hint">{member_word(catalog_id, @downloaded, @imports)}</span>
+          </li>
+        </ul>
+        <p>Every visitor sees what is added. A large agency can take several minutes to download.</p>
+      </div>
+      <div class="ui-dialog-footer">
+        <button id="add-cancel" type="button" class="ui-button" phx-click="cancel-add" autofocus>
+          Cancel
+        </button>
+        <button
+          :if={@action}
+          id="add-confirm"
+          type="button"
+          class="ui-button ui-button--primary"
+          phx-click="confirm-add"
+          phx-disable-with="Adding…"
+        >
+          {@action}
+        </button>
+      </div>
+    </dialog>
+    """
+  end
+
+  defp failure_text(%{kind: :agency, label: label}, _progress, reason),
+    do: "#{label} could not be downloaded#{reason}"
+
+  defp failure_text(_adding, %{failed: failed, total: total}, reason),
+    do: "#{failed} of #{agencies_label(total)} could not be downloaded#{reason}"
+
+  defp member_word(catalog_id, downloaded, imports) do
+    cond do
+      MapSet.member?(downloaded, catalog_id) -> "On the map"
+      in_flight?(imports[catalog_id]) -> "Downloading"
+      match?(%{status: "failed"}, imports[catalog_id]) -> "Failed"
+      true -> nil
+    end
   end
 
   attr :feed_import, :map, required: true
@@ -1088,22 +1647,7 @@ defmodule TransitmapsWeb.MapLive do
     ~H"""
     <%= cond do %>
       <% @progress.pending > 0 -> %>
-        <div
-          class="ui-progress ui-progress--labeled tm-pack-progress tm-row-action"
-          data-status="progress"
-          style={"--value: #{percent(@progress.ready, @progress.total)}%"}
-          role="progressbar"
-          aria-valuenow={percent(@progress.ready, @progress.total)}
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-label={"Downloading: #{@progress.ready} of #{@progress.total} agencies"}
-        >
-          <div class="ui-progress-fill"></div>
-          <span class="ui-progress-label">{@progress.ready}/{@progress.total}</span>
-          <span class="ui-progress-label ui-progress-label--on-fill" aria-hidden="true">
-            {@progress.ready}/{@progress.total}
-          </span>
-        </div>
+        <.pack_progress ready={@progress.ready} total={@progress.total} />
       <% @progress.ready > 0 and @progress.ready + @progress.failed == @progress.total -> %>
         <button
           type="button"
@@ -1115,15 +1659,39 @@ defmodule TransitmapsWeb.MapLive do
         </button>
       <% true -> %>
         <button
+          id={"add-package-#{@package.id}"}
           type="button"
-          phx-click="add-package"
+          phx-click="ask-package"
           phx-value-id={@package.id}
-          phx-disable-with="Adding…"
           class="ui-button ui-button--small tm-row-action"
         >
           {if @progress.ready > 0, do: "+ Add rest", else: "+ Add"}
         </button>
     <% end %>
+    """
+  end
+
+  attr :ready, :integer, required: true
+  attr :total, :integer, required: true
+
+  defp pack_progress(assigns) do
+    ~H"""
+    <div
+      class="ui-progress ui-progress--labeled tm-pack-progress tm-row-action"
+      data-status="progress"
+      style={"--value: #{percent(@ready, @total)}%"}
+      role="progressbar"
+      aria-valuenow={percent(@ready, @total)}
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-label={"Downloading: #{@ready} of #{@total} agencies"}
+    >
+      <div class="ui-progress-fill"></div>
+      <span class="ui-progress-label">{@ready}/{@total}</span>
+      <span class="ui-progress-label ui-progress-label--on-fill" aria-hidden="true">
+        {@ready}/{@total}
+      </span>
+    </div>
     """
   end
 

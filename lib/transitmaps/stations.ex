@@ -1,123 +1,136 @@
 defmodule Transitmaps.Stations do
   @moduledoc """
-  Finds stations by name across every downloaded agency, so the search box
-  can take a visitor to "King's Cross" or "Gare du Nord" as well as to an
-  agency.
+  The stations of every downloaded agency, so search can take a visitor to
+  "King's Cross" or "Gare du Nord" as well as to an agency.
 
   Only stations of rail-family modes are kept: a city's bus stops would
   outnumber them a hundred to one and turn every search into a list of
   stops called "High Street". Platforms and the same station in several
-  agencies' feeds collapse into one entry.
+  agencies' feeds are one entry, joined the way the map joins them
+  (`Transitmaps.Gtfs.group_stations/1`).
 
-  The index lives in `:persistent_term`, so a search reads it without
-  copying, and it is rebuilt when an agency lands and every hour (imports
-  can run in another VM, whose broadcasts don't reach this one). With the
-  index off (in tests), each search builds it in the calling process, so the
-  database sandbox applies.
+  `Transitmaps.Finder` keeps the built list.
   """
-
-  use GenServer
 
   import Ecto.Query
 
-  require Logger
-
   alias Transitmaps.Gtfs.Stop
-  alias Transitmaps.{Agencies, Repo, Search, StationNames}
+  alias Transitmaps.{Cities, Finder, Gtfs, Repo, Search, StationNames}
 
-  @key {__MODULE__, :index}
   # In the menu's order.
   @categories ~w(metro tram rail intercity)
-  @refresh_ms :timer.hours(1)
 
-  # Stops with one name this close together (in degrees, about 2 km) are one
-  # station: its platforms, or its listings in several agencies' feeds.
-  @same_place 0.02
+  # What a station's lines are listed by when two stations read the same:
+  # a handful of names, none as long as a whole journey.
+  @line_names 6
+  @line_name_length 20
 
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+  # How many stations an empty search box lists.
+  @listed 20
 
   @doc """
-  Stations whose name contains every word of `query`, best match first and
-  then busiest first: `%{name, stop_name, lat, lon, categories, lines}`.
-  `name` is the name as it is shown, `stop_name` the feed's own, which the
-  map matches the station by.
+  Every station matching `words`, as `{rank, entry}` (`Finder.rank/3`), in no
+  particular order.
   """
-  def search(query, limit \\ 8) do
-    words = Search.words(query)
-
-    if words |> Enum.join() |> String.length() < 2 do
-      []
-    else
-      index()
-      |> Enum.filter(&Search.match?(words, &1.index))
-      |> Enum.sort_by(&{Search.rank(words, &1.index), -&1.lines, &1.name})
-      |> Enum.take(limit)
-      |> Enum.map(&Map.delete(&1, :index))
+  def matches(words, view, opts \\ []) do
+    for {score, entry} <- Search.scored(words, Finder.stations(), & &1.index, opts) do
+      near = Finder.near(view, entry.lat, entry.lon)
+      {Finder.rank(score, near, Search.whole?(words, entry.index)), entry}
     end
   end
 
-  defp index do
-    if enabled?(), do: :persistent_term.get(@key, []), else: build()
-  end
+  @doc """
+  The stations inside `view` where an agency not in `hidden` runs one of
+  `categories`: how many, and the busiest of them.
+  """
+  def in_view(view, categories, hidden) do
+    stations =
+      Enum.filter(Finder.stations(), fn entry ->
+        Finder.contains?(view, entry.lat, entry.lon) and
+          Enum.any?(entry.served, fn {feed_id, category} ->
+            category in categories and not MapSet.member?(hidden, feed_id)
+          end)
+      end)
 
-  defp enabled? do
-    Application.get_env(:transitmaps, :station_index, true) and
-      Process.whereis(__MODULE__) != nil
+    {length(stations), stations |> Enum.sort_by(&{-&1.lines, &1.name}) |> Enum.take(@listed)}
   end
 
   @doc false
   def build do
     from(s in Stop,
       where: fragment("? && ?", s.categories, ^@categories) and not is_nil(s.name),
-      select: {s.name, s.lat, s.lon, s.categories, fragment("cardinality(?)", s.lines)}
+      select: %{
+        feed_id: s.feed_id,
+        name: s.name,
+        lat: s.lat,
+        lon: s.lon,
+        categories: s.categories,
+        lines: s.lines
+      }
     )
     |> Repo.all(timeout: :timer.minutes(2))
-    |> Enum.group_by(fn {name, lat, lon, _categories, _lines} ->
-      {Search.fold(name), round(lat / @same_place), round(lon / @same_place)}
-    end)
-    |> Enum.map(fn {_key, stops} ->
-      {name, lat, lon, _categories, lines} = Enum.max_by(stops, &elem(&1, 4))
-      served = stops |> Enum.flat_map(&elem(&1, 3)) |> MapSet.new()
-
-      %{
-        name: StationNames.display(name),
-        stop_name: name,
-        lat: lat,
-        lon: lon,
-        categories: Enum.filter(@categories, &MapSet.member?(served, &1)),
-        lines: lines,
-        index: Search.index([name])
-      }
-    end)
+    |> Gtfs.group_stations()
+    |> Enum.map(&entry/1)
   end
 
-  @impl true
-  def init(nil) do
-    Agencies.subscribe()
-    send(self(), :rebuild)
-    {:ok, nil}
+  # One station from its group of `{stop, name key}`.
+  defp entry(group) do
+    stops = Enum.map(group, &elem(&1, 0))
+    busiest = Enum.max_by(stops, &length(&1.lines))
+
+    name =
+      group
+      |> Enum.map(fn {stop, key} -> %{name: stop.name, lines: length(stop.lines), key: key} end)
+      |> StationNames.label()
+
+    city = Cities.at(busiest.lat, busiest.lon)
+    place = city && Cities.label(city)
+
+    # Which agency runs which mode there.
+    served =
+      for stop <- stops,
+          category <- stop.categories,
+          category in @categories,
+          uniq: true,
+          do: {stop.feed_id, category}
+
+    %{
+      key: "station-#{:erlang.phash2({name, busiest.lat, busiest.lon})}",
+      name: name,
+      stop_name: busiest.name,
+      place: place,
+      lat: busiest.lat,
+      lon: busiest.lon,
+      categories: Enum.filter(@categories, &List.keymember?(served, &1, 1)),
+      served: Enum.sort(served),
+      lines: length(busiest.lines),
+      line_names: line_names(stops),
+      index: Search.index(Enum.uniq(Enum.map(stops, & &1.name) ++ [name]), [place])
+    }
   end
 
-  @impl true
-  def handle_info(:rebuild, state) do
-    rebuild()
-    Process.send_after(self(), :rebuild, @refresh_ms)
-    {:noreply, state}
+  # The short names of the rail lines calling, in natural order ("2" before
+  # "10"). Stored line entries are jsonb, so string-keyed.
+  defp line_names(stops) do
+    names =
+      for stop <- stops,
+          %{"name" => name, "category" => category} <- stop.lines,
+          category in @categories and is_binary(name),
+          String.length(name) <= @line_name_length,
+          uniq: true,
+          do: name
+
+    names |> Enum.sort_by(&natural/1) |> Enum.take(@line_names)
   end
 
-  def handle_info(:feeds_changed, state) do
-    rebuild()
-    {:noreply, state}
+  defp natural(name), do: name |> String.downcase() |> parts()
+
+  # Its numbers as numbers, the rest letter by letter.
+  defp parts(<<digit, _::binary>> = name) when digit in ?0..?9 do
+    {number, rest} = Integer.parse(name)
+    [number | parts(rest)]
   end
 
-  def handle_info(_message, state), do: {:noreply, state}
-
-  # A changed :persistent_term makes every process scan for the old term,
-  # so an unchanged index is left alone.
-  defp rebuild do
-    index = build()
-    if index != :persistent_term.get(@key, nil), do: :persistent_term.put(@key, index)
-  rescue
-    error -> Logger.warning("Station index not rebuilt: #{Exception.message(error)}")
-  end
+  defp parts(<<letter::utf8, rest::binary>>), do: [<<letter::utf8>> | parts(rest)]
+  defp parts(""), do: []
 end

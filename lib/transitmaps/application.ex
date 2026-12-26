@@ -18,7 +18,7 @@ defmodule Transitmaps.Application do
       {DNSCluster, query: Application.get_env(:transitmaps, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Transitmaps.PubSub},
       Transitmaps.Catalog,
-      Transitmaps.Stations,
+      Transitmaps.Finder,
       # Live departures: fetches run under their own supervisor, and the
       # caches keep what they fetched.
       {Task.Supervisor, name: Transitmaps.Realtime.tasks()},

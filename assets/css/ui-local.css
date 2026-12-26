@@ -1091,6 +1091,11 @@ body.playwright-visuals .tm-zoom-readout {
   min-height: var(--control-h-sm);
 }
 
+.tm-departures-updated {
+  font-size: var(--text-sm);
+  color: var(--state-text, var(--muted-foreground));
+}
+
 .tm-departures-zone {
   margin-left: auto;
   font-size: var(--text-sm);
@@ -1122,6 +1127,12 @@ body.playwright-visuals .tm-zoom-readout {
 
 .tm-departure-time {
   font-weight: 600;
+}
+
+/* The board's waits and times share one width, so destinations line up. It is
+   one character more than "13 min", which would run into "34 St" otherwise. */
+.tm-departure .tm-departure-time {
+  min-width: 7ch;
 }
 
 .tm-departure-main {
@@ -1159,6 +1170,14 @@ body.playwright-visuals .tm-zoom-readout {
   color: var(--state-text, var(--muted-foreground));
 }
 
+/* A turn-up train's clock time, with how it is running under it. */
+.tm-departure-expected {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  white-space: nowrap;
+}
+
 /* A cancelled train keeps its time, struck through, beside the word. */
 .tm-departure[data-cancelled] .tm-departure-time,
 .tm-departure[data-cancelled] .tm-departure-destination {
@@ -1189,8 +1208,10 @@ body.playwright-visuals .tm-zoom-readout {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: baseline;
+  align-content: center;
   gap: var(--space-3);
   width: 100%;
+  min-height: var(--row-h);
   margin: 0;
   padding: var(--space-2) 0;
   border: 0;
@@ -1243,7 +1264,8 @@ body.playwright-visuals .tm-zoom-readout {
   border-top: 1px solid var(--border);
 }
 
-.tm-call:first-child {
+.tm-call:first-child,
+.tm-departures-day + .tm-call {
   border-top: 0;
 }
 
@@ -1257,6 +1279,8 @@ body.playwright-visuals .tm-zoom-readout {
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
   align-items: baseline;
+  align-content: center;
+  min-height: var(--row-h);
   margin: 0;
   padding: var(--space-2) 0;
   border: 0;

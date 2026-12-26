@@ -5,6 +5,7 @@ mdb-9002,gtfs,,GB,,,Broken Buses,,,,,,,0,,,tmp/fixtures/missing-gtfs.zip,,,,,,,a
 mdb-9003,gtfs,,GB,Scotland,,Inactive Buses,,,,,,,0,,,tmp/fixtures/inactive.zip,,,,,,,inactive,,,
 mdb-9004,gtfs,,GB,Wales,,Keyed Buses,,,,,,,2,,,tmp/fixtures/keyed.zip,,,,,,,active,,,
 mdb-437,gtfs,,US,Massachusetts,Boston,Massachusetts Bay Transportation Authority (MBTA),,,,,,https://cdn.mbta.com/MBTA_GTFS.zip,0,,,tmp/fixtures/mbta.zip,,,,,,,active,,,
+mdb-516,gtfs,,US,New York,New York City,MTA New York City Transit (MTA),,,,,,https://example.com/subway.zip,0,,,tmp/fixtures/subway.zip,,,,,,,active,,,
 jbda-town/bus,gtfs,,JP,Kochi Prefecture,,Town Bus,,Loop,,,,,0,,,tmp/fixtures/town-bus.zip,,,,,,,active,,,
 mdb-9006,gtfs,,DE,,,Chord Rail,,,,,,https://example.com/chords.zip,0,,,tmp/fixtures/chords.zip,,,,,,,active,Feed Information|Route Colors,,
 mdb-9007,gtfs,,GB,,,Shapeless Rail,,,,,,https://example.com/shapeless.zip,0,,,tmp/fixtures/shapeless-gtfs.zip,,,,,,,active,,,
@@ -13,3 +14,4 @@ mdb-2455,gtfs,,US,California,,Alameda-Contra Costa Transit District (AC Transit)
 mdb-9101,gtfs_rt,tu,GB,,,Tiny Rail,,Trip updates,,,mdb-9001,https://example.com/rt/tiny-trip-updates.pb,0,,,,,,,,,,active,,,
 mdb-9102,gtfs_rt,tu,GB,,,Tiny Rail,,Keyed trip updates,,,mdb-9001,https://example.com/rt/keyed.pb,1,,,,,,,,,,active,,,
 mdb-9103,gtfs_rt,vp,GB,,,Tiny Rail,,Vehicle positions,,,mdb-9001,https://example.com/rt/positions.pb,0,,,,,,,,,,active,,,
+mdb-9104,gtfs_rt,tu,US,,,MTA New York City Transit (MTA),,Trip updates,,,mdb-516,https://example.com/rt/subway-trip-updates.pb,0,,,,,,,,,,active,,,

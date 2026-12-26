@@ -135,20 +135,24 @@ three agencies name it is one.
 Clicking a station opens its departures: the next trains, with platform and
 destination, and live delays and cancellations where the agency publishes
 them. The board refreshes every 30 seconds while it is open, and the
-station's lines are a tab away.
+station's lines are a tab away. Metro, tram and bus trains lead with the
+minutes until they leave; the rest lead with their timetable time. A train
+two agencies' timetables both list is shown once.
 
 - **Timetables** are read at import (`Transitmaps.Gtfs.Timetable`) for
   metro, tram, rail, intercity and ferry stations, not bus stops, whose
   timetables would outweigh everything else. Only trips running in the 64
-  days from two days before the import are kept, which weekly refreshes
+  days from five days before the import are kept, which weekly refreshes
   keep ahead of today. Each station's departures are one compressed row in
   `stop_departures` (Great Britain's 2,600 stations take about 34 MB).
-  Times are shown in the agency's time zone.
+  Every time is shown in its own station's local time (`stop_timezone`,
+  else the agency's zone), and a run that crosses zones says where.
 - **Live times** come from GTFS Realtime trip updates the Mobility Database
   catalog lists for the agency without a key (`Transitmaps.Realtime`); a
   hand-curated feed uses the listings of the catalog agency that replaces
   it. A feed is fetched only while someone has one of its stations open, at
-  most every 30 seconds, and dropped after 10 minutes unread.
+  most every 30 seconds, and dropped after 10 minutes unread. A copy over a
+  minute old waits up to 3 seconds for the next one before it is shown.
 - **TfL's stations** (Tube, DLR, Overground, Elizabeth line, trams) show
   TfL's live arrivals (`Transitmaps.Realtime.Tfl`); `TFL_APP_KEY` raises the
   rate limit. Where National Rail's timetable lists the same line at a

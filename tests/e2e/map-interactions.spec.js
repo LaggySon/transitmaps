@@ -1,5 +1,5 @@
 import {expect, test} from "@playwright/test"
-import {mockTransitApis, openStableMap, setMapZoom} from "./support/map-fixtures.js"
+import {departuresFixture, mockTransitApis, openStableMap, setMapZoom} from "./support/map-fixtures.js"
 
 test.beforeEach(async ({page}) => {
   await openStableMap(page)
@@ -93,7 +93,7 @@ test("shows a station's departures and lines", async ({page}) => {
   const departures = page.locator("#station-panel-departures")
   await expect(page.locator("#station-tab-departures")).toHaveAttribute("aria-selected", "true")
   await expect(departures.locator(".tm-departure")).toHaveCount(3)
-  await expect(departures.locator(".tm-departure").nth(1)).toContainText("+5 min")
+  await expect(departures.locator(".tm-departure").nth(1)).toContainText("Exp.")
   await expect(departures.locator(".tm-departure[data-cancelled]")).toContainText("Cancelled")
 
   await page.locator("#station-tab-lines").click()
@@ -102,6 +102,128 @@ test("shows a station's departures and lines", async ({page}) => {
 
   await page.keyboard.press("Escape")
   await expect(page.locator("#station-panel-departures")).toHaveCount(0)
+})
+
+// A metro train leads with the wait; the live times say how old they are.
+test("counts a turn-up train's minutes and the age of the live times", async ({page}) => {
+  await page.route("**/api/departures?*", async (route) => {
+    const board = departuresFixture()
+    const line = {...board.departures[0].line, category: "metro"}
+    const {now} = board
+    board.departures = [
+      {time: now + 200, scheduled: now + 80, delay: 120, status: "late", destination: "Ealing", platform: null, line, turn_up: true},
+    ]
+    await route.fulfill({json: board})
+  })
+
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+  const box = await page.locator("#transit-map canvas").boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+  const row = page.locator("#station-panel-departures .tm-departure")
+  await expect(row.locator(".tm-departure-time")).toHaveText("3 min")
+  await expect(row.locator(".tm-departure-status")).toHaveText("2 min late")
+
+  const age = page.locator("#station-panel-departures .tm-departures-updated")
+  await expect(age).toContainText(/Live times · updated \d+s ago/)
+  const before = await age.textContent()
+  await expect(age).not.toHaveText(before)
+})
+
+// Where a run's clocks change, a row says so, once; and a stop tapped on the
+// map opens in the run, also when its stops are still loading.
+test("names a run's time zones and opens a stop picked on the map", async ({page}) => {
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  await page.route("**/api/service?*", async (route) => {
+    await held
+    const now = Math.floor(Date.now() / 1000)
+    const call = (name, station, timezone, [lng, lat], time) => ({
+      name, station, timezone, lng, lat, platform: null, arrival: time, departure: time,
+      scheduled: time, time, delay: null, status: "scheduled", pickup: true, drop_off: true,
+    })
+    await route.fulfill({
+      json: {
+        line: departuresFixture().departures[0].line,
+        destination: "Stratford International",
+        timezone: "Europe/London",
+        live: "live",
+        updated_at: now,
+        cancelled: false,
+        calls: [
+          call("London Central", 1, "Europe/London", [-0.1276, 51.5072], now + 240),
+          call("Stratford International", 2, "Europe/Brussels", [0.0032, 51.5413], now + 840),
+          call("Beyond", 3, "Europe/Paris", [0.129, 51.5681], now + 1200),
+        ],
+      },
+    })
+  })
+
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+  const canvas = page.locator("#transit-map canvas")
+  const box = await canvas.boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await page.locator("#station-panel-departures [data-service]").first().click()
+
+  const map = page.locator("#transit-map")
+  await expect(map).toHaveAttribute("data-focus-stops", "2")
+
+  // The run is framed once the map has settled on it.
+  const point = (lngLat) =>
+    page.evaluate((lngLat) => {
+      const {map} = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+      if (map.isMoving() || !map.getLayer("focus-stops")) return null
+      const at = map.project(lngLat)
+      return map.queryRenderedFeatures([at.x, at.y], {layers: ["focus-stops"]}).length ? {x: at.x, y: at.y} : null
+    }, lngLat)
+  const tap = async (lngLat) => {
+    await expect.poll(() => point(lngLat)).not.toBeNull()
+    await canvas.click({position: await point(lngLat)})
+  }
+
+  await tap([0.0032, 51.5413])
+  await expect(page.locator(".tm-service")).toHaveCount(0)
+  release()
+
+  const last = page.locator("[data-service-call='1']")
+  await expect(last).toHaveAttribute("aria-expanded", "true")
+  await expect(last).toBeFocused()
+
+  const zones = page.locator(".tm-service .tm-departures-day")
+  await expect(zones).toHaveText([/^London time \(.+\)$/, /^Brussels time from here \(.+\)$/])
+  await expect(page.locator(".tm-service-title")).toContainText("Live times · updated")
+
+  const first = page.locator("[data-service-call='0']")
+  await expect(first).toHaveAttribute("aria-expanded", "false")
+  await tap([-0.1276, 51.5072])
+  await expect(first).toHaveAttribute("aria-expanded", "true")
+  await expect(first).toBeFocused()
+  await expect(map).toHaveAttribute("data-focus", "service")
+  await expect(page.locator(".tm-service-destination")).toBeVisible()
+})
+
+// A name can run past the next station's marker, whose target is wider than
+// it looks.
+test("a tap on a station's name opens that station, not the one beside it", async ({page}) => {
+  const opened = await page.evaluate(() => {
+    const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+    const station = (name, lng) => ({
+      layer: {id: ""},
+      geometry: {type: "Point", coordinates: [lng, 51.5072]},
+      properties: {name},
+    })
+    const names = []
+    hook.openStationPopup = (_lngLat, {name}) => names.push(name)
+    hook.map.queryRenderedFeatures = (area, {layers}) => {
+      const point = typeof area[0] === "number"
+      if (point && layers.some((id) => id.endsWith("-labels"))) return [station("Named", -0.13)]
+      if (!point && layers.some((id) => id.endsWith("-stops"))) return [station("Beside", -0.1276)]
+      return []
+    }
+    hook.handleMapClick({point: hook.map.project([-0.1276, 51.5072]), lngLat: {lng: -0.1276, lat: 51.5072}})
+    return names
+  })
+  expect(opened).toEqual(["Named"])
 })
 
 // A station can be opened while an agency that stops there is still loading:

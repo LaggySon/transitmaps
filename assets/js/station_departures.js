@@ -1,15 +1,33 @@
 // A station's departure board, inside its popup: the timetable, with live
 // times where the agency publishes them (Transitmaps.Departures). It asks
 // /api/departures when the station opens and every 30 seconds while it stays
-// open, keeping the last list on screen while a new one loads. A departure opens to its service's
-// whole run (ServiceTimetable), which takes the board's place until it goes
-// back.
+// open, keeping the last list on screen while a new one loads. In between, the
+// waits and the age of the live times count on by the server's clock. A
+// departure opens to its service's whole run (ServiceTimetable), which takes
+// the board's place until it goes back.
 
-import {REFRESH_MS, DEPARTURE_STATES, minutes, escapeHtml, safeColor, clockFormat, dayFormat, dayKey, zoneName, viewerZone} from "./departure_format"
+import {
+  REFRESH_MS,
+  DEPARTURE_STATES,
+  waitWord,
+  escapeHtml,
+  safeColor,
+  clockFormat,
+  dayFormat,
+  dayKey,
+  zoneName,
+  viewerZone,
+  serverNow,
+  liveAgeHtml,
+  tickLiveAge,
+} from "./departure_format"
 import {ServiceTimetable} from "./service_timetable"
 
 const PAGE = 10
 const MAX_DEPARTURES = 60
+const REDRAW_MS = 10_000
+// A turn-up train stays on the board this long after it leaves.
+const GONE_AFTER_S = 30
 
 export class DepartureBoard {
   // `onStation` opens a station on the map, from a stop on a service's run;
@@ -23,7 +41,12 @@ export class DepartureBoard {
     this.result = null
     this.error = null
     this.loading = false
+    this.loadingMore = false
     this.request = 0
+    // How far the server's clock is ahead of the browser's, in seconds.
+    this.clockOffset = 0
+    // The list as it was last drawn, to leave it alone while nothing moves.
+    this.drawnList = null
   }
 
   start() {
@@ -34,10 +57,18 @@ export class DepartureBoard {
 
   startTimers() {
     this.refreshTimer = setInterval(() => this.load(), REFRESH_MS)
+    this.ageTimer = setInterval(() => !this.serviceView && tickLiveAge(this.panel, this.now()), 1000)
+    this.redrawTimer = setInterval(() => this.redraw(), REDRAW_MS)
+  }
+
+  now() {
+    return serverNow(this.clockOffset)
   }
 
   pause() {
     clearInterval(this.refreshTimer)
+    clearInterval(this.ageTimer)
+    clearInterval(this.redrawTimer)
     this.controller?.abort()
     this.request++
     this.loading = false
@@ -55,11 +86,17 @@ export class DepartureBoard {
     this.pause()
     this.serviceView = new ServiceTimetable(this.panel, departure.service, {
       here: this.ids,
+      clockOffset: this.clockOffset,
       onStation: this.onStation,
       onBack: () => this.closeService(departure.service),
     })
     this.serviceView.start()
     this.onService?.(departure)
+  }
+
+  // Picks a stop out in the run that is open, from its mark on the map.
+  selectStop(stop) {
+    this.serviceView?.selectStop(stop)
   }
 
   closeService(service) {
@@ -87,9 +124,12 @@ export class DepartureBoard {
       if (this.stopped || this.serviceView || request !== this.request) return
       this.result = result
       this.error = null
+      this.clockOffset = result.now ? result.now - Date.now() / 1000 : 0
+      this.loadingMore = false
     } catch (error) {
       if (error.name === "AbortError" || this.stopped || request !== this.request) return
       this.error = error.message.startsWith("HTTP") ? error.message : "no answer"
+      this.loadingMore = false
     } finally {
       if (request === this.request) this.loading = false
     }
@@ -116,8 +156,8 @@ export class DepartureBoard {
       return
     }
 
-    const {departures, timezone, live, timetable, more} = this.result
-    const now = Date.now() / 1000
+    const {timezone, live, timetable, more} = this.result
+    const now = this.now()
     // A refresh keeps the reader's place: the scroll, and the focused button.
     const scroll = this.panel.scrollTop
     const focused = ["data-departures-more", "data-departures-retry"].find((name) =>
@@ -127,18 +167,27 @@ export class DepartureBoard {
     const focusedService = active?.hasAttribute("data-service")
       ? {trip: active.getAttribute("data-trip"), at: active.getAttribute("data-at")}
       : null
+    this.drawnList = this.listHtml(now)
 
     this.panel.innerHTML =
       failure +
-      this.headHtml(timezone, live, timetable) +
-      (departures.length ? this.listHtml(departures, timezone, now) : this.emptyHtml(live, timetable)) +
+      this.headHtml(timezone, live, timetable, now) +
+      this.drawnList +
       (more && this.limit < MAX_DEPARTURES
-        ? `<button type="button" class="ui-button ui-button--quiet ui-button--small tm-departures-more" data-departures-more>Later departures</button>`
+        ? `<button type="button" class="ui-button ui-button--quiet ui-button--small tm-departures-more" data-departures-more` +
+          (this.loadingMore ? ` disabled>Loading…</button>` : `>Later departures</button>`)
         : "")
     this.bind()
     this.panel.scrollTop = scroll
     if (focused) this.panel.querySelector(`[${focused}]`)?.focus()
     else if (focusedService) this.serviceButton(focusedService)?.focus()
+  }
+
+  // Counts the waits on from the last answer, drawing again only when a row
+  // has changed.
+  redraw() {
+    if (this.stopped || this.serviceView || !this.result) return
+    if (this.listHtml(this.now()) !== this.drawnList) this.render()
   }
 
   serviceButton({trip, at}) {
@@ -147,12 +196,17 @@ export class DepartureBoard {
     )
   }
 
-  headHtml(timezone, live, timetable) {
+  headHtml(timezone, live, timetable, now) {
     const zone =
       timezone && timezone !== viewerZone()
         ? `<span class="tm-departures-zone ui-mono" title="Times are the station's local time (${escapeHtml(timezone)})">` +
           `${escapeHtml(zoneName(timezone) || timezone)}</span>`
         : ""
+
+    const age =
+      live === "live" && this.result.updated_at
+        ? liveAgeHtml(this.result.updated_at, now)
+        : `<span class="tm-departures-updated">Timetable times</span>`
 
     const notice =
       live === "unavailable"
@@ -161,34 +215,60 @@ export class DepartureBoard {
           `</div>`
         : ""
 
-    return (zone ? `<div class="tm-departures-head">${zone}</div>` : "") + notice
+    return `<div class="tm-departures-head">${age}${zone}</div>` + notice
   }
 
-  listHtml(departures, timezone, now) {
+  listHtml(now) {
+    const {departures, timezone, live, timetable} = this.result
     const clock = clockFormat(timezone)
     const day = dayFormat(timezone)
     const key = dayKey(timezone)
-    let shownDay = key.format(new Date())
+    let shownDay = key.format(new Date(now * 1000))
 
-    const rows = departures.map((departure, index) => {
-      const at = new Date((departure.scheduled ?? departure.time) * 1000)
+    // The index stays the departure's own, for its button to find it by.
+    const rows = departures.flatMap((departure, index) => {
+      if (departure.turn_up && departure.time < now - GONE_AFTER_S) return []
+      const at = new Date((departure.turn_up ? departure.time : departure.scheduled) * 1000)
       const thisDay = key.format(at)
       const separator =
         thisDay !== shownDay ? `<li class="tm-departures-day ui-label" aria-hidden="true">${escapeHtml(day.format(at))}</li>` : ""
       shownDay = thisDay
-      return separator + this.rowHtml(departure, clock, now, index)
+      return [separator + this.rowHtml(departure, {clock, now, live: live === "live"}, index)]
     })
 
-    return `<ol class="tm-departures" aria-label="Departures">${rows.join("")}</ol>`
+    return rows.length ? `<ol class="tm-departures" aria-label="Departures">${rows.join("")}</ol>` : this.emptyHtml(live, timetable)
   }
 
-  rowHtml(departure, clock, now, index) {
+  // A turn-up train leads with the wait and has the clock at its right; any
+  // other leads with its timetable time and says how it is running.
+  rowHtml(departure, {clock, now, live}, index) {
     const state = DEPARTURE_STATES[departure.status] || DEPARTURE_STATES.scheduled
-    const word = state.word(departure, now)
-    const shown = clock.format(new Date((departure.scheduled ?? departure.time) * 1000))
-    const expected = departure.scheduled && departure.time !== departure.scheduled ? clock.format(new Date(departure.time * 1000)) : null
+    const format = (seconds) => clock.format(new Date(seconds * 1000))
+    const expected = format(departure.time)
+    const context = {now, live, expected}
     const line = departure.line || {}
     const destination = departure.destination || line.name || "—"
+    const role = state.role ? ` data-status="${state.role}"` : ""
+
+    let lead, word, spoken, aside
+    if (departure.turn_up) {
+      const wait = departure.time - now
+      lead = wait < 3600 ? waitWord(wait) : expected
+      word = state.wait(departure, context)
+      spoken = state.spoken?.(departure, context) || word
+      aside =
+        `<span class="tm-departure-expected">` +
+        (lead === expected ? "" : `<span class="ui-mono">${escapeHtml(expected)}</span>`) +
+        (word ? `<span class="tm-departure-status"${role}>${escapeHtml(word)}</span>` : "") +
+        `</span>`
+    } else {
+      lead = format(departure.scheduled)
+      word = state.word(departure, context)
+      spoken = state.spoken?.(departure, context) || word
+      aside = word
+        ? `<span class="tm-departure-status"${role}${state.spoken ? ` title="${escapeHtml(spoken)}"` : ""}>${escapeHtml(word)}</span>`
+        : ""
+    }
 
     const sub = [
       `<span class="tm-swatch-line" style="--swatch: ${safeColor(line.color)}" aria-hidden="true"></span>`,
@@ -197,25 +277,21 @@ export class DepartureBoard {
     ].join("")
 
     const label = [
-      `${shown} to ${destination}`,
+      `${lead} to ${destination}`,
       line.name,
       departure.platform ? `platform ${departure.platform}` : null,
-      word ? (departure.status === "late" ? `${minutes(departure.delay)} minutes late, expected ${expected}` : word) : null,
+      departure.turn_up && lead !== expected ? `at ${expected}` : null,
+      spoken || null,
     ]
       .filter(Boolean)
       .join(", ")
 
-    const status = word
-      ? `<span class="tm-departure-status" ${state.role ? `data-status="${state.role}"` : ""}` +
-        `${expected ? ` title="Expected ${escapeHtml(expected)}"` : ""}>${escapeHtml(word)}</span>`
-      : ""
-
     const cells =
-      `<span class="tm-departure-time ui-mono">${escapeHtml(shown)}</span>` +
+      `<span class="tm-departure-time ui-mono">${escapeHtml(lead)}</span>` +
       `<span class="tm-departure-main">` +
       `<span class="tm-departure-destination ui-truncate" title="${escapeHtml(destination)}">${escapeHtml(destination)}</span>` +
       `<span class="tm-departure-line">${sub}</span>` +
-      `</span>${status}`
+      `</span>${aside}`
     const cancelled = departure.status === "cancelled" ? " data-cancelled" : ""
 
     // A departure with its service's run kept opens it; TfL's live arrivals
@@ -261,6 +337,7 @@ export class DepartureBoard {
       const button = event.currentTarget
       button.disabled = true
       button.textContent = "Loading…"
+      this.loadingMore = true
       this.limit = Math.min(this.limit + PAGE, MAX_DEPARTURES)
       this.load()
     })

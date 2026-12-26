@@ -156,16 +156,18 @@ defmodule Transitmaps.Display.Identity do
   end
 
   @doc """
-  What to call one route, as on a departure board: the operator's name when
-  it is brand-coloured, else the route's short name unless that is a code,
-  else its long name if that is a proper name, else the agency.
+  What to call one route, as on a departure board: its short name unless that
+  is a code, else the operator's name when it is brand-coloured, else its
+  long name if that is a proper name. A train left unnamed is its operator;
+  anything else takes its long name, then its agency.
   """
   def route_label(route) do
     cond do
-      brand_color(route.agency_name, route.category) -> route.agency_name
       short = display_short_name(route) -> short
+      brand_color(route.agency_name, route.category) -> route.agency_name
       proper_name?(route.long_name, route.short_name) -> route.long_name
-      true -> route.agency_name
+      route.category in ~w(rail intercity) and route.agency_name != nil -> route.agency_name
+      true -> route.long_name || route.agency_name
     end
   end
 

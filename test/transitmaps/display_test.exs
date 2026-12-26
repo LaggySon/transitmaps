@@ -246,12 +246,15 @@ defmodule Transitmaps.DisplayTest do
   end
 
   describe "Identity.route_label/1" do
-    test "calls a route by its operator, short name, long name or agency" do
+    test "calls a route by its short name, operator, long name or agency" do
       label = fn agency, short, long ->
         Identity.route_label(route("1", agency, @track, short_name: short, long_name: long))
       end
 
-      assert label.("Great Western Railway", "GW1", nil) == "Great Western Railway"
+      assert label.("Great Western Railway", nil, "London - Bristol") == "Great Western Railway"
+      assert label.("Deutsche Bahn", "ICE 599", nil) == "ICE 599"
+      assert label.("Eurostar", "GBSPX -> FRPNO", "London -> Paris") == "Eurostar"
+      assert label.("NJ Transit", "PASC", "Pascack Valley Line") == "Pascack Valley Line"
       assert label.("Acme", "K5", "Toulouse - Pau") == "K5"
       assert label.("NJ Transit", "NEC", "Northeast Corridor") == "Northeast Corridor"
       assert label.("MBTA", nil, "Fairmount Line") == "Fairmount Line"

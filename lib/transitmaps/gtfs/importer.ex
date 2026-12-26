@@ -20,6 +20,7 @@ defmodule Transitmaps.Gtfs.Importer do
 
   require Logger
 
+  alias Transitmaps.Departures
   alias Transitmaps.Display.Identity
   alias Transitmaps.Geometry
   alias Transitmaps.Gtfs.{Csv, RouteTypes, Timetable}
@@ -116,7 +117,7 @@ defmodule Transitmaps.Gtfs.Importer do
           name,
           source,
           route_rows,
-          station_rows(stations, route_rows),
+          station_rows(stations, route_rows, timetable.timezone),
           Keyword.put(opts, :timetable, timetable)
         )
       else
@@ -699,9 +700,18 @@ defmodule Transitmaps.Gtfs.Importer do
            lat: parse_float(row["stop_lat"]),
            lon: parse_float(row["stop_lon"]),
            location_type: parse_int(row["location_type"], 0),
-           parent_station: copy_presence(row["parent_station"])
+           parent_station: copy_presence(row["parent_station"]),
+           timezone: copy_presence(row["stop_timezone"])
          }}
       end)
+
+    # A platform's zone, for stations that don't give their own.
+    platform_zones =
+      all_stops
+      |> Map.values()
+      |> Enum.filter(&(&1.parent_station && &1.timezone))
+      |> Enum.sort_by(& &1.stop_id, :desc)
+      |> Map.new(&{&1.parent_station, &1.timezone})
 
     stop_route_ids
     |> Enum.reduce(%{}, fn {stop_id, route_ids}, station_routes ->
@@ -714,7 +724,13 @@ defmodule Transitmaps.Gtfs.Importer do
       end
     end)
     |> Map.new(fn {station_id, route_ids} ->
-      {station_id, Map.put(all_stops[station_id], :route_ids, route_ids)}
+      station = all_stops[station_id]
+      parent = all_stops[station.parent_station]
+
+      timezone =
+        station.timezone || (parent && parent.timezone) || platform_zones[station_id]
+
+      {station_id, Map.merge(station, %{route_ids: route_ids, timezone: timezone})}
     end)
   end
 
@@ -817,13 +833,16 @@ defmodule Transitmaps.Gtfs.Importer do
     |> Map.update!(:lines, &Enum.reverse/1)
   end
 
-  defp station_rows(stations, route_rows) do
+  defp station_rows(stations, route_rows, feed_zone) do
     retained_route_ids = MapSet.new(route_rows, & &1.route_id)
 
     stations
     |> Map.values()
     |> Enum.filter(&(&1.lat && &1.lon))
-    |> Enum.map(&Map.take(&1, [:stop_id, :name, :lat, :lon, :location_type, :route_ids]))
+    |> Enum.map(
+      &Map.take(&1, [:stop_id, :name, :lat, :lon, :location_type, :route_ids, :timezone])
+    )
+    |> Enum.map(&Map.update!(&1, :timezone, fn zone -> other_zone(zone, feed_zone) end))
     |> Enum.map(fn station ->
       Map.update!(
         station,
@@ -832,6 +851,14 @@ defmodule Transitmaps.Gtfs.Importer do
       )
     end)
     |> Enum.reject(&Enum.empty?(&1.route_ids))
+  end
+
+  # A station's zone is kept only where it says something: a real zone that
+  # isn't the feed's own.
+  defp other_zone(nil, _feed_zone), do: nil
+
+  defp other_zone(zone, feed_zone) do
+    if Departures.valid_timezone(zone) == zone and zone != (feed_zone || "Etc/UTC"), do: zone
   end
 
   # -- persistence -------------------------------------------------------------
@@ -1075,6 +1102,7 @@ defmodule Transitmaps.Gtfs.Importer do
     |> Map.take([:stop_id, :name, :lat, :lon, :location_type])
     |> Map.merge(%{
       feed_id: feed_id,
+      timezone: station[:timezone],
       categories: categories,
       lines: lines,
       inserted_at: now,

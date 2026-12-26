@@ -30,6 +30,8 @@ defmodule Transitmaps.CitiesTest do
   test "labels a city and frames it" do
     city = Cities.at(40.755, -73.987)
     assert Cities.label(city) == "New York City, New York"
+    assert 1.3 |> Cities.at(103.85) |> Cities.label() == "Singapore"
+    assert 25.03 |> Cities.at(67.0) |> Cities.label() == "Karachi, Pakistan"
 
     [[west, south], [east, north]] = Cities.bounds(city)
     assert west < city.lon and city.lon < east

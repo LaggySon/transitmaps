@@ -1,7 +1,12 @@
 defmodule Transitmaps.PackagesTest do
-  use ExUnit.Case, async: true
+  use Transitmaps.DataCase, async: true
 
-  alias Transitmaps.Packages
+  alias Transitmaps.{Finder, Packages}
+
+  defp found(query) do
+    %{groups: groups} = Finder.search(query, %{view: nil, feeds: [], packages: Packages.all()})
+    for %{kind: :package, results: results} <- groups, result <- results, do: result.entry
+  end
 
   test "every pack has a unique id and members listed once" do
     ids = Enum.map(Packages.all(), & &1.id)
@@ -21,14 +26,14 @@ defmodule Transitmaps.PackagesTest do
   end
 
   test "finds packs by name, place or the cities they cover" do
-    assert [%{id: "bay-area"}] = Packages.search("bay area")
-    assert [%{id: "bay-area"}] = Packages.search("Oakland")
-    assert [%{id: "northeast-corridor"}] = Packages.search("philadelphia")
-    assert [%{id: "france"}] = Packages.search("paris")
-    assert [%{id: "canada-corridor"}] = Packages.search("montréal")
-    assert [%{id: "iberia"}] = Packages.search("lisbon")
-    assert [%{id: "benelux"}] = Packages.search("amsterdam")
-    assert [%{id: "nordics"}] = Packages.search("oslo")
-    assert Packages.search("  ") == []
+    assert [%{id: "bay-area"}] = found("bay area")
+    assert [%{id: "bay-area"}] = found("Oakland")
+    assert [%{id: "northeast-corridor"}] = found("philadelphia")
+    assert [%{id: "france"}] = found("paris")
+    assert [%{id: "canada-corridor"}] = found("montréal")
+    assert [%{id: "iberia"}] = found("lisbon")
+    assert [%{id: "benelux"}] = found("amsterdam")
+    assert [%{id: "nordics"}] = found("oslo")
+    assert found("  ") == []
   end
 end

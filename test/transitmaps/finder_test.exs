@@ -51,11 +51,11 @@ defmodule Transitmaps.FinderTest do
     })
   end
 
-  defp route(feed, id, category, name, path) do
+  defp route(feed, id, category, name, path, agency \\ nil) do
     Repo.insert!(%Route{
       feed_id: feed.id,
       route_id: id,
-      agency_name: feed.label,
+      agency_name: agency || feed.label,
       short_name: name,
       category: category,
       route_type: 1,
@@ -120,6 +120,23 @@ defmodule Transitmaps.FinderTest do
 
     assert [%{name: "San Francisco Bay Area", meta: "2 agencies · California, United States"}] =
              "bay area" |> search() |> results(:package)
+  end
+
+  test "lists a line that is in two agencies' data once", %{london: london, north: north} do
+    path = [[-0.20, 51.52], [-0.05, 51.52]]
+    britain = feed("britain", "National Rail", [[-6.0, 50.0], [2.0, 58.0]])
+
+    route(london, "3", "rail", "Elizabeth line", path)
+    route(britain, "4", "rail", nil, path, "Elizabeth line")
+    route(britain, "5", "metro", "Northern", path, "London Lines")
+    # Its namesake in another city is another line.
+    route(north, "6", "metro", "Northern", [[-2.3, 53.4], [-2.1, 53.4]])
+
+    assert [%{name: "Elizabeth line", meta: "National Rail · London Lines"}] =
+             "elizabeth" |> search(@london) |> results(:line)
+
+    assert ["Metro · London Lines", "Metro · Northern Trams"] =
+             "northern" |> search(@london) |> results(:line) |> Enum.map(& &1.meta)
   end
 
   test "offers close spellings only when nothing else matches" do

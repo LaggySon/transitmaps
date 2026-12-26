@@ -393,24 +393,6 @@ defmodule Transitmaps.Packages do
   @doc "The pack with `id`, or nil."
   def get(id), do: Enum.find(@packages, &(&1.id == id))
 
-  @doc """
-  Packs whose name, place or keywords contain every word of `query`, best
-  matches first (see `Transitmaps.Search`).
-  """
-  def search(query) do
-    words = Transitmaps.Search.words(query)
-
-    for(
-      package <- @packages,
-      index = Transitmaps.Search.index([package.label, package.place, package.keywords]),
-      score <- [Transitmaps.Search.score(words, index)],
-      score != nil,
-      do: {score, package}
-    )
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.map(&elem(&1, 1))
-  end
-
   @doc "Catalog ids of every pack's members."
   def catalog_ids, do: @packages |> Enum.flat_map(& &1.catalog_ids) |> MapSet.new()
 end

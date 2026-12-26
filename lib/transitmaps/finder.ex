@@ -50,10 +50,9 @@ defmodule Transitmaps.Finder do
     if enabled?(), do: :persistent_term.get({__MODULE__, list}, []), else: list.build()
   end
 
-  defp enabled? do
-    Application.get_env(:transitmaps, :station_index, true) and
-      Process.whereis(__MODULE__) != nil
-  end
+  defp enabled?, do: indexed?() and Process.whereis(__MODULE__) != nil
+
+  defp indexed?, do: Application.get_env(:transitmaps, :station_index, true)
 
   # -- searching ---------------------------------------------------------------
 
@@ -123,6 +122,7 @@ defmodule Transitmaps.Finder do
   defp best(:line, words, context, opts, limit) do
     words
     |> Lines.matches(context.view, opts)
+    |> one_per_line()
     |> take(limit, & &1.name, fn line ->
       agency = if line.agency != line.name, do: line.agency
       meta = join([RouteTypes.label(line.category), agency])
@@ -149,6 +149,27 @@ defmodule Transitmaps.Finder do
       meta = join([agencies_count(length(package.catalog_ids)), package.place])
       result(:package, "package-#{package.id}", package.label, meta, package)
     end)
+  end
+
+  # A line can be in several agencies' data, and is one result: the best
+  # match. An operator drawn as one line ("Elizabeth line") is another
+  # agency's line of that name in the same area.
+  defp one_per_line(matches) do
+    of_agencies =
+      for {_rank, line} <- matches, line.agency != line.name do
+        {{line.name, line.category}, line.feed_bounds}
+      end
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    matches
+    |> Enum.reject(fn {_rank, line} ->
+      line.agency == line.name and
+        of_agencies
+        |> Map.get({line.name, line.category}, [])
+        |> Enum.any?(&overlaps?(&1, line.feed_bounds))
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.uniq_by(fn {_rank, line} -> {line.name, line.agency, line.category} end)
   end
 
   defp take(matches, limit, tiebreak, to_result) do
@@ -267,6 +288,10 @@ defmodule Transitmaps.Finder do
     do: lat >= south and lat <= north and lon >= west and lon <= east
 
   @doc false
+  def overlaps?([[west, south], [east, north]], [[left, bottom], [right, top]]),
+    do: west <= right and east >= left and south <= top and north >= bottom
+
+  @doc false
   def middle([[west, south], [east, north]]), do: {(south + north) / 2, (west + east) / 2}
 
   defp km_from_middle(view, lat, lon) do
@@ -279,8 +304,11 @@ defmodule Transitmaps.Finder do
 
   @impl true
   def init(nil) do
-    Agencies.subscribe()
-    send(self(), :rebuild)
+    if indexed?() do
+      Agencies.subscribe()
+      send(self(), :rebuild)
+    end
+
     {:ok, nil}
   end
 

@@ -3,7 +3,11 @@ defmodule Transitmaps.CatalogTest do
   # (see `config/test.exs`).
   use ExUnit.Case, async: true
 
-  alias Transitmaps.Catalog
+  alias Transitmaps.{Catalog, Search}
+
+  defp found(query) do
+    query |> Search.words() |> Catalog.matches() |> Enum.sort() |> Enum.map(&elem(&1, 1).id)
+  end
 
   test "keeps only live feeds that download without a key, each download once" do
     ids = Enum.map(Catalog.feeds(), & &1.id)
@@ -37,11 +41,11 @@ defmodule Transitmaps.CatalogTest do
   end
 
   test "searches by any words of the name or place, name matches first" do
-    assert [%{id: "mdb-437"}] = Catalog.search("mbta")
-    assert [%{id: "mdb-437"}] = Catalog.search("boston transportation")
-    assert Catalog.search("tiny") |> Enum.map(& &1.id) == ["mdb-9001"]
-    assert Catalog.search("england") |> Enum.map(& &1.id) == ["mdb-9001"]
-    assert Catalog.search("   ") == []
-    assert Catalog.search("atlantis") == []
+    assert found("mbta") == ["mdb-437"]
+    assert found("boston transportation") == ["mdb-437"]
+    assert found("tiny") == ["mdb-9001"]
+    assert found("england") == ["mdb-9001"]
+    assert found("   ") == []
+    assert found("atlantis") == []
   end
 end

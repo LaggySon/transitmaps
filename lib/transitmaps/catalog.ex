@@ -55,23 +55,6 @@ defmodule Transitmaps.Catalog do
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @doc """
-  Agencies whose name or place contains every word of `query`, best
-  matches first (see `Transitmaps.Search`), then names that start with the
-  query.
-  """
-  def search(query, limit \\ 20) do
-    words = Search.words(query)
-
-    words
-    |> Search.scored(feeds(), & &1.search_index)
-    |> Enum.sort_by(fn {score, feed} -> {score, not label_starts?(feed, words), feed.label} end)
-    |> Enum.take(limit)
-    |> Enum.map(&elem(&1, 1))
-  end
-
-  defp label_starts?(feed, [word | _]), do: String.starts_with?(Search.fold(feed.label), word)
-
-  @doc """
   Every agency matching `words`, as `{rank, entry}` (`Finder.rank/3`), in
   no particular order. `opts` are `Search.score/3`'s and the map's `view:`.
   """
@@ -96,15 +79,12 @@ defmodule Transitmaps.Catalog do
 
     found =
       case Enum.filter(bounded, &Finder.contains?(&1.bounds, lat, lon)) do
-        [] -> Enum.filter(bounded, &overlaps?(&1.bounds, view))
+        [] -> Enum.filter(bounded, &Finder.overlaps?(&1.bounds, view))
         around -> around
       end
 
     found |> Enum.sort_by(&{area(&1.bounds), &1.label}) |> Enum.take(limit)
   end
-
-  defp overlaps?([[west, south], [east, north]], [[left, bottom], [right, top]]),
-    do: west <= right and east >= left and south <= top and north >= bottom
 
   defp area([[west, south], [east, north]]), do: (east - west) * (north - south)
 

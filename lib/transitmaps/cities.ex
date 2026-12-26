@@ -51,8 +51,13 @@ defmodule Transitmaps.Cities do
     end
   end
 
-  @doc "\"London, United Kingdom\", \"New York City, New York\"."
-  def label(city), do: "#{city.name}, #{city.region || city.country}"
+  @doc "\"London, United Kingdom\", \"New York City, New York\", \"Singapore\"."
+  def label(city) do
+    case city.region || city.country do
+      same when same == city.name -> city.name
+      place -> "#{city.name}, #{place}"
+    end
+  end
 
   @doc "The area the map shows for a city, as `[[west, south], [east, north]]`."
   def bounds(city) do

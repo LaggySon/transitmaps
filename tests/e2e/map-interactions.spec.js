@@ -389,9 +389,13 @@ test("station names and line names switch separately", async ({page}) => {
 // "Loading map…" staying up for ever, and Retry asks for the style again.
 test("a basemap that fails to load can be retried", async ({page}) => {
   let failing = true
-  await page.route("**/tiles/styles/positron", (route) =>
-    failing ? route.fulfill({status: 500, body: "Unavailable"}) : route.continue()
-  )
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  await page.route("**/tiles/styles/positron", async (route) => {
+    if (failing) return route.fulfill({status: 500, body: "Unavailable"})
+    await held
+    await route.continue()
+  })
   await page.reload()
 
   const notice = page.locator("[data-map-notice]")
@@ -403,6 +407,7 @@ test("a basemap that fails to load can be retried", async ({page}) => {
   await notice.locator("[data-map-notice-retry]").click()
   await expect(notice).toBeHidden()
   await expect(page.locator(".map-loading")).toBeVisible()
+  release()
   await expect(page.locator("#transit-map")).toHaveAttribute("data-map-ready", "true", {timeout: 60_000})
   await expect(page.locator("#transit-map")).toHaveAttribute("data-transit-ready", "true")
 })

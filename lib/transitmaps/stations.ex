@@ -40,15 +40,16 @@ defmodule Transitmaps.Stations do
   end
 
   @doc """
-  The stations inside `view` that serve one of `categories` and belong to an
-  agency not in `hidden`: how many, and the busiest of them.
+  The stations inside `view` where an agency not in `hidden` runs one of
+  `categories`: how many, and the busiest of them.
   """
   def in_view(view, categories, hidden) do
     stations =
       Enum.filter(Finder.stations(), fn entry ->
         Finder.contains?(view, entry.lat, entry.lon) and
-          Enum.any?(entry.categories, &(&1 in categories)) and
-          Enum.any?(entry.feeds, &(not MapSet.member?(hidden, &1)))
+          Enum.any?(entry.served, fn {feed_id, category} ->
+            category in categories and not MapSet.member?(hidden, feed_id)
+          end)
       end)
 
     {length(stations), stations |> Enum.sort_by(&{-&1.lines, &1.name}) |> Enum.take(@listed)}
@@ -84,7 +85,14 @@ defmodule Transitmaps.Stations do
 
     city = Cities.at(busiest.lat, busiest.lon)
     place = city && Cities.label(city)
-    served = stops |> Enum.flat_map(& &1.categories) |> MapSet.new()
+
+    # Which agency runs which mode there.
+    served =
+      for stop <- stops,
+          category <- stop.categories,
+          category in @categories,
+          uniq: true,
+          do: {stop.feed_id, category}
 
     %{
       key: "station-#{:erlang.phash2({name, busiest.lat, busiest.lon})}",
@@ -93,8 +101,8 @@ defmodule Transitmaps.Stations do
       place: place,
       lat: busiest.lat,
       lon: busiest.lon,
-      categories: Enum.filter(@categories, &MapSet.member?(served, &1)),
-      feeds: stops |> Enum.map(& &1.feed_id) |> Enum.uniq() |> Enum.sort(),
+      categories: Enum.filter(@categories, &List.keymember?(served, &1, 1)),
+      served: Enum.sort(served),
       lines: length(busiest.lines),
       line_names: line_names(stops),
       index: Search.index(Enum.uniq(Enum.map(stops, & &1.name) ++ [name]), [place])

@@ -165,11 +165,53 @@ defmodule Transitmaps.FinderTest do
              Finder.nearby(context(@london), ~w(metro rail), MapSet.new([london.id]))
   end
 
+  test "searches a pasted text by its first few words" do
+    text = "victoria" <> String.duplicate(" a", 9)
+
+    assert search(text <> " qqqqzzzz").groups == search(text).groups
+    assert search("qqqqzzzz " <> text).groups == []
+  end
+
   test "offers agencies where no station is in view" do
     assert %{stations: {0, []}, agencies: []} =
              Finder.nearby(context([[10.0, 10.0], [11.0, 11.0]]), ~w(metro), MapSet.new())
 
     assert %{stations: {0, []}, agencies: []} =
              Finder.nearby(context(nil), ~w(metro), MapSet.new())
+
+    # One that is on the map doesn't keep the others from being offered.
+    iceland = [[-21.8, 64.1], [-18.0, 65.5]]
+
+    assert %{agencies: [%{name: "Island Coaches"}]} =
+             Finder.nearby(context(iceland), [], MapSet.new())
+
+    Repo.insert!(%Feed{
+      name: "island",
+      catalog_id: "mdb-9201",
+      min_lon: -25.0,
+      min_lat: 63.0,
+      max_lon: -13.0,
+      max_lat: 67.0
+    })
+
+    assert %{agencies: [%{name: "Harbour Trams"}]} =
+             Finder.nearby(context(iceland), [], MapSet.new())
+  end
+
+  test "says once when several agencies' stations are listed" do
+    on_exit(fn ->
+      for list <- [Transitmaps.Stations, Lines], do: :persistent_term.erase({Finder, list})
+    end)
+
+    Finder.subscribe()
+    for _agency <- 1..2, do: send(self(), :feeds_changed)
+
+    assert {:noreply, _} = Finder.handle_info(:feeds_changed, nil)
+    assert_received :search_lists_changed
+    refute_received :feeds_changed
+
+    # The same lists again are no news.
+    Finder.handle_info(:feeds_changed, nil)
+    refute_received :search_lists_changed
   end
 end

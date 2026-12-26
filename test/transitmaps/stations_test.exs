@@ -27,7 +27,7 @@ defmodule Transitmaps.StationsTest do
     stop.(metro, "1", "Zürich HB", {8.539, 47.378}, ["tram"])
     stop.(metro, "2", "Zürich HB", {8.538, 47.379}, ["bus"])
     stop.(rail, "3", "Zürich Oerlikon", {8.544, 47.411}, ["rail"])
-    %{rail: rail}
+    %{rail: rail, metro: metro}
   end
 
   # Best first, the way `Transitmaps.Finder` orders them.
@@ -86,11 +86,14 @@ defmodule Transitmaps.StationsTest do
     assert [_, _] = search("23 st")
   end
 
-  test "lists the stations in view that the map shows", %{rail: rail} do
+  test "lists the stations in view that the map shows", %{rail: rail, metro: metro} do
     view = [[8.5, 47.3], [8.6, 47.45]]
 
     assert {2, [%{name: "Zürich HB"}, _]} = Stations.in_view(view, ["rail"], MapSet.new())
     assert {1, [%{name: "Zürich HB"}]} = Stations.in_view(view, ["tram"], MapSet.new())
-    assert {1, [%{name: "Zürich HB"}]} = Stations.in_view(view, ["rail"], MapSet.new([rail.id]))
+    # Trams are the other agency's.
+    assert {1, [%{name: "Zürich HB"}]} = Stations.in_view(view, ["tram"], MapSet.new([rail.id]))
+    assert {0, []} = Stations.in_view(view, ["rail"], MapSet.new([rail.id]))
+    assert {0, []} = Stations.in_view(view, ["tram"], MapSet.new([metro.id]))
   end
 end

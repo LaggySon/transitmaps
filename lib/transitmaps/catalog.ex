@@ -67,15 +67,16 @@ defmodule Transitmaps.Catalog do
 
   @doc """
   The agencies whose area has the middle of `view` in it, the smallest area
-  first; when none has, those whose area overlaps the view.
+  first; when none has, those whose area overlaps the view. The ones whose id
+  is in `except` don't count.
   """
-  def covering(view, limit \\ 8)
+  def covering(view, except \\ MapSet.new(), limit \\ 8)
 
-  def covering(nil, _limit), do: []
+  def covering(nil, _except, _limit), do: []
 
-  def covering(view, limit) do
+  def covering(view, except, limit) do
     {lat, lon} = Finder.middle(view)
-    bounded = Enum.filter(feeds(), & &1.bounds)
+    bounded = Enum.filter(feeds(), &(&1.bounds && not MapSet.member?(except, &1.id)))
 
     found =
       case Enum.filter(bounded, &Finder.contains?(&1.bounds, lat, lon)) do

@@ -106,7 +106,7 @@ defmodule Transitmaps.Agencies do
   @doc """
   Queues a download of catalog agency `catalog_id`. One already waiting or
   running is left as it is. Returns `{:ok, import}`, or `{:error, reason}`
-  with `:unknown` or `:busy`.
+  with `:unknown`, `:busy`, or `:on_map` for one downloaded already.
   """
   def request(catalog_id) do
     case {Catalog.get(catalog_id), get_import(catalog_id)} do
@@ -117,8 +117,17 @@ defmodule Transitmaps.Agencies do
         {:ok, existing}
 
       {entry, existing} ->
-        if queued_count() >= @max_queued, do: {:error, :busy}, else: queue(entry, existing)
+        cond do
+          on_map([catalog_id]) != [] -> {:error, :on_map}
+          queued_count() >= @max_queued -> {:error, :busy}
+          true -> queue(entry, existing)
+        end
     end
+  end
+
+  # Those of `catalog_ids` that are downloaded.
+  defp on_map(catalog_ids) do
+    Repo.all(from f in Feed, where: f.catalog_id in ^catalog_ids, select: f.catalog_id)
   end
 
   @doc """
@@ -132,31 +141,29 @@ defmodule Transitmaps.Agencies do
   end
 
   @doc """
-  Queues every agency in pack `package_id` that isn't downloaded or on its
-  way. A pack is one request: it is turned away when the queue is full, but
-  otherwise queues all its members at once. Returns `{:ok, imports}`, or
-  `{:error, reason}` with `:unknown` or `:busy`.
+  Queues the agencies in pack `package_id` that aren't downloaded or on
+  their way, and of those only the `offered` ones, when given. A pack is one
+  request: it is turned away when the queue is full, but otherwise queues all
+  its members at once. Returns `{:ok, imports}`, or `{:error, reason}` with
+  `:unknown` or `:busy`.
   """
-  def request_package(package_id) do
+  def request_package(package_id, offered \\ nil) do
     case Enum.find(packages(), &(&1.id == package_id)) do
       nil ->
         {:error, :unknown}
 
-      package ->
+      %{catalog_ids: members} ->
         if queued_count() >= @max_queued,
           do: {:error, :busy},
-          else: {:ok, queue_package(package)}
+          else: {:ok, queue_missing(Enum.filter(members, &(offered == nil or &1 in offered)))}
     end
   end
 
-  defp queue_package(package) do
-    existing = imports(package.catalog_ids)
+  defp queue_missing(catalog_ids) do
+    existing = imports(catalog_ids)
 
-    for catalog_id <- package.catalog_ids,
-        not match?(
-          %FeedImport{status: s} when s in ~w(queued importing ready),
-          existing[catalog_id]
-        ) do
+    for catalog_id <- catalog_ids -- on_map(catalog_ids),
+        not match?(%FeedImport{status: s} when s in ~w(queued importing), existing[catalog_id]) do
       {:ok, feed_import} = queue(Catalog.get(catalog_id), existing[catalog_id])
       feed_import
     end

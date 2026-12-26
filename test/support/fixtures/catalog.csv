@@ -15,3 +15,5 @@ mdb-9101,gtfs_rt,tu,GB,,,Tiny Rail,,Trip updates,,,mdb-9001,https://example.com/
 mdb-9102,gtfs_rt,tu,GB,,,Tiny Rail,,Keyed trip updates,,,mdb-9001,https://example.com/rt/keyed.pb,1,,,,,,,,,,active,,,
 mdb-9103,gtfs_rt,vp,GB,,,Tiny Rail,,Vehicle positions,,,mdb-9001,https://example.com/rt/positions.pb,0,,,,,,,,,,active,,,
 mdb-9104,gtfs_rt,tu,US,,,MTA New York City Transit (MTA),,Trip updates,,,mdb-516,https://example.com/rt/subway-trip-updates.pb,0,,,,,,,,,,active,,,
+mdb-9201,gtfs,,IS,,,Island Coaches,,,,,,https://example.com/island.zip,0,,,tmp/fixtures/island-gtfs.zip,,63.0,67.0,-25.0,-13.0,,active,,,
+mdb-9202,gtfs,,IS,,Reykjavik,Harbour Trams,,,,,,https://example.com/harbour.zip,0,,,tmp/fixtures/harbour-gtfs.zip,,64.0,64.2,-22.1,-21.7,,active,,,

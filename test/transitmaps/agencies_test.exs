@@ -35,6 +35,14 @@ defmodule Transitmaps.AgenciesTest do
       assert_received {:import_updated, %FeedImport{catalog_id: "mdb-9001"}}
     end
 
+    test "leaves alone what is on the map already" do
+      {:ok, _import} = Agencies.request("mdb-9001")
+      Agencies.run_import("mdb-9001")
+
+      assert Agencies.request("mdb-9001") == {:error, :on_map}
+      assert %FeedImport{status: "ready"} = Agencies.get_import("mdb-9001")
+    end
+
     test "turns away agencies the catalog doesn't offer" do
       assert Agencies.request("mdb-9003") == {:error, :unknown}
       assert Agencies.request("nonsense") == {:error, :unknown}
@@ -48,7 +56,7 @@ defmodule Transitmaps.AgenciesTest do
     end
   end
 
-  describe "request_package/1" do
+  describe "request_package/2" do
     test "lists each pack with only the members the catalog offers" do
       bay_area = Enum.find(Agencies.packages(), &(&1.id == "bay-area"))
       assert bay_area.catalog_ids == ["mdb-53", "mdb-2455"]
@@ -63,6 +71,15 @@ defmodule Transitmaps.AgenciesTest do
       assert {:ok, []} = Agencies.request_package("bay-area")
       assert Repo.aggregate(FeedImport, :count) == 2
       assert_received {:import_updated, %FeedImport{catalog_id: "mdb-2455", status: "queued"}}
+    end
+
+    test "queues only what was offered and isn't on the map" do
+      # Imported without ever being requested, so there is no record of it.
+      {:ok, _feed} = Importer.import_feed("bart", @tiny_zip, feed: %{catalog_id: "mdb-53"})
+
+      assert {:ok, []} = Agencies.request_package("bay-area", ["mdb-53"])
+      assert {:ok, []} = Agencies.request_package("bay-area", ["mdb-9001"])
+      assert {:ok, [%FeedImport{catalog_id: "mdb-2455"}]} = Agencies.request_package("bay-area")
     end
 
     test "is one request against the queue limit" do

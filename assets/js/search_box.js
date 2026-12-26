@@ -84,8 +84,9 @@ const SearchBox = {
       // The map's own Escape leaves alone what was dealt with here.
       event.preventDefault()
       this.activeId = null
-      this.pushEvent("close-search", {})
+      // Giving the field focus opens the results, so it goes first.
       this.input().focus()
+      this.pushEvent("close-search", {})
       return
     }
 

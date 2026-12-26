@@ -182,7 +182,7 @@ input[type="search"]::-webkit-search-cancel-button {
 /* Once the basemap is up, loading is a small status at the top of the map
    that neither covers it nor takes clicks. */
 .tm-loading--compact {
-  inset: var(--space-4) var(--tm-free-right) auto var(--tm-free-left);
+  inset: calc(var(--space-4) + var(--tm-notices, 0px)) var(--tm-free-right) auto var(--tm-free-left);
   display: block;
   max-width: 18rem;
   padding: 0;
@@ -238,10 +238,13 @@ input[type="search"]::-webkit-search-cancel-button {
     --tm-free-right: var(--space-4);
   }
 
-  .tm-loading--compact,
   .tm-map-notice,
   .tm-download-notices {
     top: calc(var(--control-h-compact) + 2 * var(--space-4));
+  }
+
+  .tm-loading--compact {
+    top: calc(var(--control-h-compact) + 2 * var(--space-4) + var(--tm-notices, 0px));
   }
 }
 

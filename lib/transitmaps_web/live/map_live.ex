@@ -172,7 +172,8 @@ defmodule TransitmapsWeb.MapLive do
   # A closed box opens when its text changes to something, so that clearing
   # the field or leaving it doesn't bring the results back.
   def handle_event("search", %{"search" => %{"query" => query}}, socket) do
-    open? = socket.assigns.search_open? or (query != "" and query != query(socket.assigns))
+    changed? = query != socket.assigns.search_form[:query].value
+    open? = socket.assigns.search_open? or (query != "" and changed?)
 
     socket = assign(socket, :search_form, search_form(query))
 
@@ -184,7 +185,7 @@ defmodule TransitmapsWeb.MapLive do
   def handle_event("search-first", %{"search" => %{"query" => query}}, socket) do
     socket = socket |> assign(:search_form, search_form(query)) |> open_search()
 
-    case query != "" && shown(socket.assigns) do
+    case query(socket.assigns) != "" && shown(socket.assigns) do
       [result | _] -> {:noreply, pick(socket, result)}
       _ -> {:noreply, socket}
     end
@@ -316,7 +317,7 @@ defmodule TransitmapsWeb.MapLive do
 
   defp search_form(query), do: to_form(%{"query" => query}, as: :search)
 
-  defp query(assigns), do: assigns.search_form[:query].value
+  defp query(assigns), do: String.trim(assigns.search_form[:query].value)
 
   # Opens the results (and closes Filters), with what the box's text finds.
   defp open_search(socket) do
@@ -508,6 +509,7 @@ defmodule TransitmapsWeb.MapLive do
           kind: :package,
           id: package_id,
           label: package.label,
+          place: package.label,
           members: for(id <- package.catalog_ids, do: {id, Catalog.get(id).label}),
           catalog_ids: package.catalog_ids,
           error: nil
@@ -1335,8 +1337,9 @@ defmodule TransitmapsWeb.MapLive do
     <div
       :if={@requests != []}
       id="download-notice"
-      phx-hook=".BelowMapNotice"
+      phx-hook=".DownloadNotices"
       phx-mounted={JS.ignore_attributes(["style"])}
+      tabindex="-1"
       class="tm-download-notices"
     >
       <.download_notice
@@ -1345,16 +1348,19 @@ defmodule TransitmapsWeb.MapLive do
         state={download_state(request, @feeds, @imports)}
       />
     </div>
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".BelowMapNotice">
-      // The map's own failure notice takes the same place; these go under it.
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".DownloadNotices">
+      // The map's own failure notice takes the same place; these go under it,
+      // and the map's loading status under these (`--tm-notices`).
       export default {
         mounted() {
           const notice = document.querySelector("[data-map-notice]")
           this.place = () => {
             const height = notice?.offsetHeight
             this.el.style.marginTop = height ? `calc(${height}px + var(--space-3))` : ""
+            document.documentElement.style.setProperty("--tm-notices", `${this.el.offsetHeight}px + var(--space-3)`)
           }
           this.observer = new ResizeObserver(this.place)
+          this.observer.observe(this.el)
           if (notice) this.observer.observe(notice)
           this.place()
         },
@@ -1363,6 +1369,7 @@ defmodule TransitmapsWeb.MapLive do
         },
         destroyed() {
           this.observer.disconnect()
+          document.documentElement.style.removeProperty("--tm-notices")
         },
       }
     </script>
@@ -1486,6 +1493,7 @@ defmodule TransitmapsWeb.MapLive do
       phx-hook="ModalDialog"
       phx-mounted={JS.ignore_attributes(["open"])}
       data-cancel="cancel-add"
+      data-next="#download-notice"
       aria-labelledby="add-dialog-title"
     >
       <div class="ui-dialog-header">
@@ -1498,8 +1506,14 @@ defmodule TransitmapsWeb.MapLive do
         <div :if={@adding.error} id="add-error" class="ui-notice" data-status="failure" role="alert">
           {@adding.error}
         </div>
-        <p :if={@adding.kind == :agency}>{@adding.place}</p>
-        <ul :if={@adding.kind == :package} id="add-members" class="tm-list tm-add-list" tabindex="0">
+        <p>{@adding.place}</p>
+        <ul
+          :if={@adding.kind == :package}
+          id="add-members"
+          class="tm-list tm-add-list"
+          tabindex="0"
+          aria-label="Agencies"
+        >
           <li :for={{catalog_id, label} <- @adding.members} class="tm-add-member">
             <span class="ui-truncate" title={label}>{label}</span>
             <span class="ui-hint">{member_word(catalog_id, @downloaded, @imports)}</span>

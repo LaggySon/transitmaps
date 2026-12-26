@@ -526,7 +526,9 @@ const TransitMap = {
       else if (this.current || this.focus) this.dismiss()
     }
     window.addEventListener("keydown", this.escapeHandler)
-    this.popstateHandler = () => this.restoreAddress({popped: true})
+    // A link to a part of the page, or a #hash typed in, brings no state: it
+    // says nothing about what is open.
+    this.popstateHandler = (event) => event.state && this.restoreAddress({popped: true})
     window.addEventListener("popstate", this.popstateHandler)
 
     // History entries from before a reload name a LiveView that is gone.
@@ -2317,9 +2319,14 @@ const TransitMap = {
     })
     this.departureBoard.start()
     if (this.current.train) {
+      const focused = document.activeElement
       this.restoring = true
       this.departureBoard.openService({service: this.current.train})
       this.restoring = false
+      // The run takes the focus to its way back; restored, it stays where
+      // opening the panel left it.
+      if (focused === document.body) document.activeElement.blur()
+      else focused?.focus({preventScroll: true})
     }
   },
 

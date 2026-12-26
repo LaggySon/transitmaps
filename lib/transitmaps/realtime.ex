@@ -40,7 +40,9 @@ defmodule Transitmaps.Realtime do
 
   # Agencies whose live trip ids are the tail of the timetable's: the NYC
   # Subway's timetable says "AFA25GEN-1092-Weekday-00_000600_1..S03R" for
-  # the train its live feed calls "000600_1..S03R".
+  # the train its live feed calls "000600_1..S03R". Trains can run another
+  # path than planned ("041100_Q..S16X008" for "041100_Q..S16R") or give none
+  # ("040500_Q..S"), so what comes before the path finds them too.
   @trip_id_tails ~w(mdb-516)
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -56,17 +58,22 @@ defmodule Transitmaps.Realtime do
     end
   end
 
-  @doc """
-  The key `feed`'s live updates file a timetable trip under.
-  """
-  def trip_key(feed, trip_id) do
+  # The keys `feed`'s live updates can file a timetable trip under, the
+  # surest first.
+  defp trip_keys(feed, trip_id) do
     if Agencies.catalog_id(feed) in @trip_id_tails do
-      case String.split(trip_id, "_", parts: 2) do
-        [_prefix, tail] -> tail
-        [whole] -> whole
-      end
+      tail = trip_id |> String.split("_", parts: 2) |> List.last()
+      Enum.uniq([tail, without_path(tail)])
     else
-      trip_id
+      [trip_id]
+    end
+  end
+
+  # "041100_Q..S16R" as "041100_Q..S".
+  defp without_path(trip_id) do
+    case :binary.split(trip_id, "..") do
+      [start, <<direction::binary-size(1), _path::binary>>] -> start <> ".." <> direction
+      _ -> trip_id
     end
   end
 
@@ -177,7 +184,7 @@ defmodule Transitmaps.Realtime do
     trip_ids
     |> Enum.uniq()
     |> Enum.reduce(%{}, fn trip_id, acc ->
-      case lookup.(trip_key(feed, trip_id)) do
+      case Enum.find_value(trip_keys(feed, trip_id), [], &present(lookup.(&1))) do
         [] ->
           acc
 
@@ -190,6 +197,9 @@ defmodule Transitmaps.Realtime do
       end
     end)
   end
+
+  defp present([]), do: nil
+  defp present(found), do: found
 
   # Every URL an agency publishes (the NYC Subway splits its lines across
   # eight), as one index. One failing doesn't hide the others.
@@ -216,7 +226,7 @@ defmodule Transitmaps.Realtime do
 
     case Req.get(url, options) do
       {:ok, %{status: 200, body: body}} when is_binary(body) ->
-        {:ok, GtfsRt.index(body)}
+        {:ok, body |> GtfsRt.index() |> Enum.flat_map(&also_without_path/1)}
 
       other ->
         Logger.info(
@@ -229,6 +239,13 @@ defmodule Transitmaps.Realtime do
     error ->
       Logger.info("Live trip updates unreadable from #{redact(url)}: #{Exception.message(error)}")
       :error
+  end
+
+  defp also_without_path({trip_id, start_date, update} = entry) do
+    case without_path(trip_id) do
+      ^trip_id -> [entry]
+      short -> [entry, {short, start_date, update}]
+    end
   end
 
   # Some listed URLs carry a public token; logs don't need it.

@@ -25,6 +25,7 @@ defmodule Transitmaps.Departures do
   alias Transitmaps.Realtime.Tfl
   alias Transitmaps.Repo
   alias Transitmaps.Search
+  alias Transitmaps.Services
   alias Transitmaps.StationNames
 
   @max_stops 24
@@ -38,6 +39,9 @@ defmodule Transitmaps.Departures do
   # A turn-up train due this soon by the timetable is read even when many are
   # due before it, as live times could have it running early.
   @early_window 15 * 60
+
+  # How far apart two agencies' times for one train can be at its ends.
+  @same_run 5 * 60
 
   @turn_up_categories ~w(metro tram bus)
   @rail_family ~w(metro tram rail intercity)
@@ -224,7 +228,9 @@ defmodule Transitmaps.Departures do
     else
       live? = Realtime.sources(feed) != []
       since = if live?, do: now - @late_window, else: now
-      scheduled = feed |> scheduled(timetables, since, now, limit) |> shortlist(now, limit)
+
+      scheduled =
+        feed |> scheduled(timetables, since, now, limit) |> shortlist(now, limit) |> named()
 
       {departures, live, updated_at} =
         if live? do
@@ -305,13 +311,28 @@ defmodule Transitmaps.Departures do
         trip_id: trip_id,
         seq: seq,
         stop_id: stop_id,
-        destination: StationNames.display(destination),
+        destination: destination,
         platform: platform,
-        line: present_line(line),
+        line: line,
         service: service(feed, trip_id, date, seq, base + seconds)
       }
     end
   end
+
+  # Lines and destinations as the board shows them. A busy station's trains
+  # share a few of each, and naming one costs far more than reading a train.
+  defp named(departures) do
+    lines = named(departures, & &1.line, &present_line/1)
+    destinations = named(departures, & &1.destination, &StationNames.display/1)
+
+    Enum.map(
+      departures,
+      &%{&1 | line: lines[&1.line], destination: destinations[&1.destination]}
+    )
+  end
+
+  defp named(departures, of, name),
+    do: departures |> Enum.map(of) |> Enum.uniq() |> Map.new(&{&1, name.(&1)})
 
   # What opens the trip's whole run (`Transitmaps.Services`): which trip, on
   # which day, and when it leaves here, which places a trip run at a
@@ -417,8 +438,8 @@ defmodule Transitmaps.Departures do
 
   # Two agencies' feeds can each list one train under their own names for it
   # ("NS International" and "Eurostar"). It is one train when both are
-  # rail-family, due in the same minute, and one destination says the other;
-  # anything less sure stays as two.
+  # rail-family, due in the same minute, one destination says the other, and
+  # their runs start and end together; anything less sure stays as two.
   defp join_feeds(departures) do
     {trains, rest} =
       Enum.split_with(departures, &(&1.scheduled != nil and &1.line.category in @rail_family))
@@ -463,13 +484,31 @@ defmodule Transitmaps.Departures do
 
   # A feed already in a train has said it once: its other train to the same
   # place that minute is another train.
-  defp same_train?(%{destination: a, feed_ids: feed_ids}, %{destination: b, feed: feed})
+  defp same_train?(
+         %{destination: a, feed_ids: feed_ids} = kept,
+         %{destination: b, feed: feed} = departure
+       )
        when is_binary(a) and is_binary(b) do
     feed.id not in feed_ids and
-      (StationNames.same?(a, b) or StationNames.covers?(a, b) or StationNames.covers?(b, a))
+      (StationNames.same?(a, b) or StationNames.covers?(a, b) or StationNames.covers?(b, a)) and
+      same_run?(kept.service, departure.service)
   end
 
   defp same_train?(_kept, _departure), do: false
+
+  # Amtrak's and NJ Transit's trains can leave Newark for New York in the
+  # same minute, but only one train is at its first and at its last stop at
+  # one time in both timetables, give or take the few minutes they differ by.
+  defp same_run?(%{} = a, %{} = b) do
+    with {start_a, end_a} <- Services.ends(a),
+         {start_b, end_b} <- Services.ends(b) do
+      abs(start_a - start_b) <= @same_run and abs(end_a - end_b) <= @same_run
+    else
+      nil -> false
+    end
+  end
+
+  defp same_run?(_a, _b), do: false
 
   defp join(kept, departure) do
     %{

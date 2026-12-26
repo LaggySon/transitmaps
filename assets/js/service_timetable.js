@@ -242,11 +242,12 @@ export class ServiceTimetable {
       const state = DEPARTURE_STATES[call.status] || DEPARTURE_STATES.scheduled
       const shown = call.scheduled ? clock.format(new Date(call.scheduled * 1000)) : "—"
       const context = {now, expected: call.time ? clock.format(new Date(call.time * 1000)) : "—"}
-      const word = state.word(call, context)
-      const spoken = state.spoken?.(call, context)
       const here = call.station != null && this.here.has(call.station)
       // A stop with no time can still be behind the train (a TfL run says so).
       const passed = call.status !== "cancelled" && (call.passed === true || (call.time != null && call.time + PASSED_AFTER_S < now))
+      // A wait is over once the train has been.
+      const word = passed && call.status === "live" ? "" : state.word(call, context)
+      const spoken = state.spoken?.(call, context)
 
       // A long stop shows when it arrives as well as when it leaves.
       const arrives =

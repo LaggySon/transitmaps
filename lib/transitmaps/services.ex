@@ -58,6 +58,30 @@ defmodule Transitmaps.Services do
   end
 
   @doc """
+  When a departure's `service` leaves its first stop and reaches its last by
+  the timetable, as `{from, to}` in Unix time, or nil when it has no
+  timetable.
+  """
+  def ends(%{feed: feed_id, trip: trip_id, date: date} = service) do
+    with %Feed{trip_buckets: count} = feed when is_integer(count) <- Repo.get(Feed, feed_id),
+         bucket when is_binary(bucket) <- read_bucket(feed, trip_id),
+         %{calls: [_ | _] = calls} <- Timetable.trip(bucket, trip_id),
+         [first, last] = [List.first(calls), List.last(calls)],
+         from when is_integer(from) <- first.departure || first.arrival,
+         to when is_integer(to) <- last.arrival || last.departure do
+      timezone = Departures.valid_timezone(feed.timezone)
+      date = Date.from_iso8601!(date)
+
+      base =
+        Departures.service_day_start(date, timezone) + offset(calls, date, timezone, service)
+
+      {base + from, base + to}
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   The track trip `trip` of feed `feed` runs, as a GeoJSON feature
   collection: one MultiLineString with the trip's line (`name`, `agency`,
   `category`, `color`) as its properties, or none when no drawn track joins
@@ -206,7 +230,9 @@ defmodule Transitmaps.Services do
       select: {s.stop_id, %{id: s.id, name: s.name, lng: s.lon, lat: s.lat, timezone: s.timezone}}
     )
     |> Repo.all()
-    |> Map.new()
+    |> Map.new(fn {id, station} ->
+      {id, %{station | name: StationNames.display(station.name)}}
+    end)
   end
 
   defp live_update(feed, trip_id, date) do
@@ -245,7 +271,7 @@ defmodule Transitmaps.Services do
       end
 
     %{
-      name: StationNames.display((station && station.name) || call.name),
+      name: (station && station.name) || StationNames.display(call.name),
       station: station && station.id,
       lng: station && station.lng,
       lat: station && station.lat,

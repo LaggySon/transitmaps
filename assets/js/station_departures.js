@@ -258,7 +258,7 @@ export class DepartureBoard {
       spoken = state.spoken?.(departure, context) || word
       aside =
         `<span class="tm-departure-expected">` +
-        `<span class="ui-mono">${escapeHtml(expected)}</span>` +
+        (lead === expected ? "" : `<span class="ui-mono">${escapeHtml(expected)}</span>`) +
         (word ? `<span class="tm-departure-status"${role}>${escapeHtml(word)}</span>` : "") +
         `</span>`
     } else {

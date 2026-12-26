@@ -20,6 +20,7 @@ defmodule Transitmaps.DeparturesTest do
   # returning the id of the stop it leaves from.
   defp listing!(dir, name, agency, destination, opts \\ []) do
     time = Keyword.get(opts, :time, "08:01:00")
+    arrival = Keyword.get(opts, :arrival, "09:10:00")
 
     files = [
       {"routes.txt",
@@ -38,7 +39,7 @@ defmodule Transitmaps.DeparturesTest do
        "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" <>
          "T1,#{time},#{time},ST1,1\n" <>
          "T1,09:00:00,09:00:00,ST2,2\n" <>
-         "T1,09:10:00,09:10:00,ST3,3\n"}
+         "T1,#{arrival},#{arrival},ST3,3\n"}
     ]
 
     feed_attrs = Map.new(Keyword.take(opts, [:label, :catalog_id]))
@@ -282,6 +283,19 @@ defmodule Transitmaps.DeparturesTest do
 
       assert Enum.map(departures, & &1.line.agency) |> Enum.sort() ==
                ["Eurostar", "NS International", "SNCB"]
+    end
+
+    test "stays two when the runs don't end together", %{tmp_dir: dir} do
+      a = listing!(dir, "nj", "NJ Transit", "New York", arrival: "09:20:00")
+      b = listing!(dir, "am", "Amtrak", "New York")
+
+      assert %{departures: departures} = Departures.list([a, b], now: @now, limit: 2)
+      assert departures |> Enum.map(& &1.line.agency) |> Enum.sort() == ["Amtrak", "NJ Transit"]
+
+      # A few minutes apart is one train timed by two agencies.
+      c = listing!(dir, "va", "VIA Rail", "New York", arrival: "09:13:00")
+      assert %{departures: [_one, tomorrow]} = Departures.list([b, c], now: @now, limit: 2)
+      assert tomorrow.time > @now + 24 * 3600
     end
 
     test "keeps the copy with a live time", %{tmp_dir: dir} do

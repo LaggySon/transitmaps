@@ -96,6 +96,19 @@ defmodule Transitmaps.StationNames do
 
   @digits Enum.map(0..9, &Integer.to_string/1)
 
+  # A regular expression is compiled each time it is used, which costs far
+  # more than looking for text that most names don't have, and there are tens
+  # of thousands of names. A macro, so that it isn't even built for those.
+  defmacrop replace_if(text, sign, pattern, replacement) do
+    quote do
+      text = unquote(text)
+
+      if String.contains?(text, unquote(sign)),
+        do: String.replace(text, unquote(pattern), unquote(replacement)),
+        else: text
+    end
+  end
+
   @doc """
   A name's words and its words without the city's name, ready to compare
   many times over.
@@ -112,11 +125,11 @@ defmodule Transitmaps.StationNames do
       |> replace_if(@digits, @platform, "")
       |> Search.fold()
       |> without_brackets()
-      |> String.replace(@part, " ")
+      |> replace_if(["light rail", "upper level", "lower level"], @part, " ")
       # "U.S." is one word, "S.Nazzaro" two.
       |> replace_if(".", ~r/\b(\p{L})\.(?=\p{L}\b)/u, "\\1")
       |> replace_if("+", ~r/^\s*s\s*\+\s*u\b/u, " ")
-      |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
+      |> Search.split()
       |> Enum.map(&normalize_word/1)
 
     case Enum.reject(tokens, &MapSet.member?(@generic, &1)) do
@@ -166,30 +179,34 @@ defmodule Transitmaps.StationNames do
 
   defp subset?(part, whole), do: Enum.all?(part, &(&1 in whole))
 
-  # What feeds add to a station's name that its signs leave out: TfL's East
-  # London Line code and city, Amtrak's own name, the state of New York's
-  # Moynihan Train Hall, and the parts of NJ Transit's stations.
-  @additions [
-    ~r/^Ny\s+(?=Moynihan)/u,
-    ~r/\s+ELL$/u,
-    ~r/\s+\(London\)$/u,
-    ~r/\s+Amtrak(\s+Sta(tion)?)?$/u,
-    ~r/\s+Light Rail\s+(Sta(tion)?|Arrival|Departure)$/iu,
-    ~r/\s+(Upper|Lower) Level$/iu,
-    # Cut off inside a note: "Northumberland Park (Tyne & Wear".
-    ~r/\s+\([^)]*$/u,
-    @platform
-  ]
-
   # Some agencies write the town before each of its stops, and so twice
   # where the stop is called after it: "Büchen, Büchen", "Elend Elend Gleis
   # 2". Without the comma or the track it can be a name: "Wagga Wagga".
   @town_twice ~r/^(.{3,}?)(,\s+\1$|\s+\1(?=\s(.*\s)?Gleis\s*\d))/u
 
-  @doc "A name as it is shown."
+  @doc """
+  A name as it is shown: without what feeds add to it that the station's
+  signs leave out, and not in capitals.
+  """
   def display(name) when is_binary(name) do
-    @additions
-    |> Enum.reduce(String.replace(name, @town_twice, "\\1"), &String.replace(&2, &1, ""))
+    name
+    |> replace_if([",", "Gleis"], @town_twice, "\\1")
+    # The state of New York's Moynihan Train Hall.
+    |> replace_if("Moynihan", ~r/^Ny\s+(?=Moynihan)/u, "")
+    # TfL's East London Line code and city.
+    |> replace_if("ELL", ~r/\s+ELL$/u, "")
+    |> replace_if("(London)", ~r/\s+\(London\)$/u, "")
+    |> replace_if("Amtrak", ~r/\s+Amtrak(\s+Sta(tion)?)?$/u, "")
+    # NJ Transit's parts of a station.
+    |> replace_if(
+      ~w(Light LIGHT light),
+      ~r/\s+Light Rail\s+(Sta(tion)?|Arrival|Departure)$/iu,
+      ""
+    )
+    |> replace_if(~w(Level LEVEL level), ~r/\s+(Upper|Lower) Level$/iu, "")
+    # Cut off inside a note: "Northumberland Park (Tyne & Wear".
+    |> replace_if("(", ~r/\s+\([^)]*$/u, "")
+    |> replace_if(@digits, @platform, "")
     |> title_case_shouting()
     |> String.trim()
   end
@@ -257,8 +274,8 @@ defmodule Transitmaps.StationNames do
   # A name written all in capitals: one word or more too long to be an
   # abbreviation ("NEWARK", "GLEN ROCK").
   defp title_case_shouting(name) do
-    if Regex.match?(~r/\p{Lu}{5}|\p{Lu}{4}\P{L}+\p{Lu}{2}|\p{Lu}{2}\P{L}+\p{Lu}{4}/u, name) and
-         not Regex.match?(~r/\p{Ll}/u, name) do
+    if String.upcase(name) == name and
+         Regex.match?(~r/\p{Lu}{5}|\p{Lu}{4}\P{L}+\p{Lu}{2}|\p{Lu}{2}\P{L}+\p{Lu}{4}/u, name) do
       # Not a new word after a number or an apostrophe: "22ND", "L'EST".
       Regex.replace(~r/([\d'’]?)(\p{L}+)/u, name, fn
         _all, "", word when word in @abbreviations -> word
@@ -275,12 +292,6 @@ defmodule Transitmaps.StationNames do
   defp without_brackets(text) do
     bare = replace_if(text, ["(", "["], ~r/\([^)]*\)|\[[^\]]*\]/u, " ")
     if bare == text or Regex.match?(~r/[\p{L}\p{N}]/u, bare), do: bare, else: text
-  end
-
-  # A regular expression costs far more than looking for the character that
-  # most names don't have, and there are tens of thousands of names.
-  defp replace_if(text, sign, pattern, replacement) do
-    if String.contains?(text, sign), do: String.replace(text, pattern, replacement), else: text
   end
 
   # "33rd" is "33", and a German street is one however it is written.

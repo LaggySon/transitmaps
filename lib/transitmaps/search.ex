@@ -64,7 +64,8 @@ defmodule Transitmaps.Search do
   defp ascii?(<<c, rest::binary>>) when c < 128, do: ascii?(rest)
   defp ascii?(rest), do: rest == ""
 
-  defp split(folded) do
+  @doc "The words of a folded text."
+  def split(folded) do
     if ascii?(folded),
       do: :binary.split(folded, @separators, [:global, :trim_all]),
       else: String.split(folded, ~r/[^\p{L}\p{N}]+/u, trim: true)

@@ -20,6 +20,7 @@ defmodule Transitmaps.Realtime.Tfl do
   @fresh_ms :timer.seconds(30)
   @sequence_ms :timer.hours(6)
   @timeout_ms :timer.seconds(8)
+  @attempts 5
 
   # What TfL calls a mode, as the map's modes.
   @categories %{
@@ -36,16 +37,6 @@ defmodule Transitmaps.Realtime.Tfl do
   def init(nil) do
     :ets.new(@table, [:set, :public, :named_table, read_concurrency: true])
     {:ok, nil}
-  end
-
-  @doc """
-  What every request to TfL's API carries. Its caches keep one answer per
-  address, in XML when somebody asked for that first, whatever the next
-  request accepts. An address that names the format is only ever JSON.
-  """
-  def params do
-    key = System.get_env("TFL_APP_KEY")
-    [format: "json"] ++ if(key, do: [app_key: key], else: [])
   end
 
   @doc "Whether `feed` is TfL's, whose stations' departures come from here."
@@ -196,19 +187,24 @@ defmodule Transitmaps.Realtime.Tfl do
       :ets.whereis(@table) != :undefined
   end
 
-  # TfL's answer at `path`: a list, or for a line's sequences a map.
-  defp get(path) do
+  # TfL's answer at `path`: a list, or for a line's sequences a map. Some of
+  # TfL's caches keep an answer as XML, because somebody asked for that first,
+  # and give it to everyone. The next request can reach another cache.
+  defp get(path, attempt \\ 1) do
     options =
       [
         receive_timeout: @timeout_ms,
         retry: false,
-        params: params()
+        params: if(key = System.get_env("TFL_APP_KEY"), do: [app_key: key], else: [])
       ]
       |> Keyword.merge(Application.get_env(:transitmaps, __MODULE__, [])[:req_options] || [])
 
     case Req.get(@api <> path, options) do
       {:ok, %{status: 200, body: body}} when is_list(body) or is_map(body) ->
         {:ok, body}
+
+      {:ok, %{status: 200}} when attempt < @attempts ->
+        get(path, attempt + 1)
 
       other ->
         Logger.info("TfL #{path} not fetched: #{inspect(other, limit: 3)}")

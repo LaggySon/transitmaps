@@ -23,7 +23,7 @@ defmodule Transitmaps.Stations do
   require Logger
 
   alias Transitmaps.Gtfs.Stop
-  alias Transitmaps.{Agencies, Repo, Search}
+  alias Transitmaps.{Agencies, Repo, Search, StationNames}
 
   @key {__MODULE__, :index}
   # In the menu's order.
@@ -38,7 +38,9 @@ defmodule Transitmaps.Stations do
 
   @doc """
   Stations whose name contains every word of `query`, best match first and
-  then busiest first: `%{name, lat, lon, categories, lines}`.
+  then busiest first: `%{name, stop_name, lat, lon, categories, lines}`.
+  `name` is the name as it is shown, `stop_name` the feed's own, which the
+  map matches the station by.
   """
   def search(query, limit \\ 8) do
     words = Search.words(query)
@@ -78,7 +80,8 @@ defmodule Transitmaps.Stations do
       served = stops |> Enum.flat_map(&elem(&1, 3)) |> MapSet.new()
 
       %{
-        name: name,
+        name: StationNames.display(name),
+        stop_name: name,
         lat: lat,
         lon: lon,
         categories: Enum.filter(@categories, &MapSet.member?(served, &1)),

@@ -210,7 +210,8 @@ defmodule TransitmapsWeb.MapLive do
              |> push_event("show-station", %{
                lng: station.lon,
                lat: station.lat,
-               name: station.name
+               name: station.stop_name,
+               title: station.name
              })}
         end
 

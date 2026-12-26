@@ -104,6 +104,46 @@ test("shows a station's departures and lines", async ({page}) => {
   await expect(page.locator("#station-panel-departures")).toHaveCount(0)
 })
 
+// A station can be opened while an agency that stops there is still loading:
+// its lines join the details as they arrive, on whichever tab is open.
+test("an open station gains the lines that load after it", async ({page}) => {
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  const nightLine = {name: "Night Line", agency: "Second Transit", category: "metro", color: "#5856D6"}
+  await page.route(/\/api\/stops\.geojson\?.*feed=2/, async (route) => {
+    await held
+    const properties = {name: "London Central", station: true, categories: ["metro"], lines: [nightLine]}
+    const geometry = {type: "Point", coordinates: [-0.1276, 51.5072]}
+    await route.fulfill({json: {type: "FeatureCollection", features: [{type: "Feature", geometry, properties}]}})
+  })
+  await page.evaluate(() => {
+    const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+    hook.feeds = [...hook.feeds, {...hook.feeds[0], id: 2}]
+  })
+
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const {map} = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+        const layers = map.getStyle().layers.map((layer) => layer.id).filter((id) => id.endsWith("-stops"))
+        return map.queryRenderedFeatures({layers}).map((stop) => stop.properties.name)
+      })
+    )
+    .toContain("London Central")
+  const box = await page.locator("#transit-map canvas").boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+  await page.locator("#station-tab-lines").click()
+  const lines = page.locator("#station-panel-lines .ui-chip")
+  await expect(lines).not.toHaveCount(0)
+  await expect(lines.filter({hasText: "Night Line"})).toHaveCount(0)
+
+  release()
+  await expect(lines.filter({hasText: "Night Line"})).toHaveCount(1)
+  await expect(page.locator("#station-tab-lines")).toHaveAttribute("aria-selected", "true")
+})
+
 // A departure opens to its whole run, and the map picks out the track it
 // runs until the board comes back.
 test("picks out a departure's run on the map", async ({page}) => {

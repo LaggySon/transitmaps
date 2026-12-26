@@ -217,42 +217,98 @@ defmodule Transitmaps.GtfsTest do
     end
 
     test "combines an interchange whose entrances straddle a grid boundary" do
-      # Three points along King's Cross St Pancras: each hop is short, but the
-      # complex spans further than any single rounding cell would hold, which
-      # is what used to draw it as three separate dots.
-      st_pancras = %Stop{
-        name: "London St Pancras International",
-        lat: 51.5320,
-        lon: -0.1263,
-        categories: ["intercity"],
-        lines: [%{name: "Eurostar", agency: "Eurostar", color: "#0B2343"}]
-      }
+      # Three points along one complex: each hop is short, but it spans
+      # further than any single rounding cell would hold, which is what used
+      # to draw it as three separate dots.
+      stops =
+        for {lat, lon} <- [{51.5320, -0.1263}, {51.5308, -0.1238}, {51.5304, -0.1237}] do
+          station("King's Cross", lat, lon)
+        end
 
-      tube = %Stop{
-        name: "King's Cross St Pancras",
-        lat: 51.5308,
-        lon: -0.1238,
-        categories: ["metro"],
-        lines: [%{name: "Victoria", agency: "Transport for London", color: "#0098D4"}]
-      }
-
-      kings_cross = %Stop{
-        name: "London Kings Cross",
-        lat: 51.5304,
-        lon: -0.1237,
-        categories: ["rail"],
-        lines: [%{name: "LNER", agency: "London North Eastern Railway", color: "#CE0E2D"}]
-      }
-
-      assert [station] = Gtfs.merge_colocated_stops([st_pancras, tube, kings_cross])
-      assert Enum.sort(station.categories) == ["intercity", "metro", "rail"]
-      assert length(station.lines) == 3
+      assert [merged] = Gtfs.merge_colocated_stops(stops)
 
       # The single marker sits between the entrances it now stands for.
-      assert_in_delta station.lat, 51.5311, 0.0005
-      assert_in_delta station.lon, -0.1246, 0.0005
+      assert_in_delta merged.lat, 51.5311, 0.0005
+      assert_in_delta merged.lon, -0.1246, 0.0005
+    end
+
+    test "keeps differently named stations apart, however busy the stretch" do
+      times_square = station("Times Sq-42 St", 40.75529, -73.98705)
+      bryant_park = station("42 St-Bryant Pk", 40.75422, -73.98457)
+
+      assert [%{name: "Times Sq-42 St"}, %{name: "42 St-Bryant Pk"}] =
+               Gtfs.merge_colocated_stops([times_square, bryant_park])
+    end
+
+    test "leaves St Pancras and King's Cross two stations within one feed" do
+      st_pancras = station("London St Pancras International", 51.5320, -0.1263)
+      tube = station("King's Cross St Pancras", 51.5308, -0.1238)
+      kings_cross = station("London Kings Cross", 51.5304, -0.1237)
+
+      # The Tube station is all but on top of King's Cross and says all its
+      # name does; St Pancras is too far off for a name that only overlaps.
+      assert [%{name: "London St Pancras International"}, %{name: "King's Cross St Pancras"}] =
+               Gtfs.merge_colocated_stops([st_pancras, tube, kings_cross])
+    end
+
+    test "joins names that only overlap when they are all but on top of one another" do
+      full = station("Grand Central-42 St", 40.75175, -73.97648)
+      short = station("Grand Central", 40.75215, -73.97648)
+
+      assert [merged] = Gtfs.merge_colocated_stops([short, full])
+      assert merged.name == "Grand Central-42 St"
+      assert merged.names == ["Grand Central", "Grand Central-42 St"]
+      assert merged.words == "42 central grand st"
+      assert merged.core == "42 central grand st"
+
+      # About 140 m apart: too far for names that differ.
+      assert length(Gtfs.merge_colocated_stops([full, %{short | lat: 40.7530}])) == 2
+    end
+
+    test "reaches as far north and south as east and west, wherever it is" do
+      for step <- 0..20 do
+        lat = 40.7 + step * 0.0007
+        south = station("Canal St", lat, -74.0053)
+
+        assert [_joined] =
+                 Gtfs.merge_colocated_stops([south, station("Canal St", lat + 0.0022, -74.0053)])
+
+        assert [_south, _north] =
+                 Gtfs.merge_colocated_stops([south, station("Canal St", lat + 0.0023, -74.0053)])
+      end
+    end
+
+    test "gives a bus stop to the nearest station, without linking two" do
+      west = station("West", 51.5000, -0.1000)
+      east = station("East", 51.5000, -0.0989)
+
+      bus_stop = %Stop{
+        name: "Between Stn",
+        lat: 51.5000,
+        lon: -0.0995,
+        categories: ["bus"],
+        lines: [%{name: "12", agency: "Buses", category: "bus", color: "#FF9500"}]
+      }
+
+      assert [%{name: "West"} = west, %{name: "East"} = east] =
+               Gtfs.merge_colocated_stops([west, bus_stop, east])
+
+      assert west.categories == ["rail", "bus"]
+      assert east.categories == ["rail"]
+    end
+
+    test "chains the stops no station is near, whatever they are called" do
+      stops =
+        for {name, lon} <- [{"High St", -0.1000}, {"The Bull", -0.0995}, {"Church", -0.0990}] do
+          %Stop{name: name, lat: 51.5, lon: lon, categories: ["bus"], lines: []}
+        end
+
+      assert [%{names: nil}] = Gtfs.merge_colocated_stops(stops)
     end
   end
+
+  defp station(name, lat, lon),
+    do: %Stop{name: name, lat: lat, lon: lon, categories: ["rail"], lines: []}
 
   describe "Geometry.simplify/2" do
     test "keeps endpoints and drops collinear midpoints" do

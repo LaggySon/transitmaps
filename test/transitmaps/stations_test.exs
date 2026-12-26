@@ -27,7 +27,22 @@ defmodule Transitmaps.StationsTest do
     stop.(metro, "1", "Zürich HB", {8.539, 47.378}, ["tram"])
     stop.(metro, "2", "Zürich HB", {8.538, 47.379}, ["bus"])
     stop.(rail, "3", "Zürich Oerlikon", {8.544, 47.411}, ["rail"])
-    :ok
+    %{rail: rail}
+  end
+
+  test "shows a tidy name, and keeps the feed's own for the map", %{rail: rail} do
+    Repo.insert!(%Stop{
+      feed_id: rail.id,
+      stop_id: "4",
+      name: "NEWARK PENN STATION",
+      lon: -74.164,
+      lat: 40.734,
+      categories: ["rail"],
+      lines: []
+    })
+
+    assert [%{name: "Newark Penn Station", stop_name: "NEWARK PENN STATION"}] =
+             Stations.search("newark")
   end
 
   test "finds stations by name, without accents, one entry per place" do

@@ -107,12 +107,13 @@ defmodule Transitmaps.AgenciesTest do
 
       assert_received :feeds_changed
 
-      assert [%{label: "Tiny Rail", catalog_id: "mdb-9001", bounds: bounds, counts: counts}] =
+      assert [%{label: "Tiny Rail", catalog_id: "mdb-9001", bounds: bounds} = feed] =
                Agencies.list_feeds()
 
       assert [[west, south], [east, north]] = bounds
       assert west >= -0.2 and east <= 0.0 and south >= 51.5 and north <= 51.54
-      assert counts == %{"rail" => 1}
+      assert feed.counts == %{"rail" => 1}
+      assert feed.drawn == ["rail"]
       refute File.exists?("priv/gtfs_cache/catalog-mdb-9001.zip")
     end
 

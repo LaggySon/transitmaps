@@ -80,7 +80,7 @@ defmodule Transitmaps.FinderTest do
     assert [%{name: "Paris", meta: "France"} | _] = results(found, :city)
     assert length(results(found, :city)) == 3
 
-    assert [%{name: "Paris Gardens", meta: "London, United Kingdom · National Rail"}] =
+    assert [%{name: "Paris Gardens", meta: "London, United Kingdom · Regional rail"}] =
              results(found, :station)
 
     refute found.close?
@@ -122,9 +122,36 @@ defmodule Transitmaps.FinderTest do
              "bay area" |> search() |> results(:package)
   end
 
+  test "rail from the national feed is National Rail, other rail is regional", %{london: london} do
+    path = [[-0.20, 51.52], [-0.05, 51.52]]
+    britain = feed("gb-rail", "National Rail", [[-6.0, 50.0], [2.0, 58.0]])
+
+    route(britain, "8", "rail", "Thameslink", path, "Thameslink")
+    route(london, "9", "rail", "Chiltern", path, "Chiltern")
+
+    assert [%{meta: "National Rail"}] = "thameslink" |> search(@london) |> results(:line)
+    assert [%{meta: "Regional rail"}] = "chiltern" |> search(@london) |> results(:line)
+  end
+
+  test "a station's rail is National Rail where a British feed runs it" do
+    britain = feed("gb-rail", "National Rail", [[-6.0, 50.0], [2.0, 58.0]])
+    eurostar = feed("eurostar", "Eurostar", [[-0.2, 48.0], [5.0, 52.0]])
+
+    # Both agencies' trains, then the British feed's bus beside a foreign train.
+    stop(britain, "Ebbsfleet", {0.32, 51.44}, ["rail"], ["Southeastern"])
+    stop(eurostar, "Ebbsfleet", {0.32, 51.44}, ["rail"], ["Eurostar"])
+    stop(britain, "Frethun", {1.81, 50.90}, ["bus"], ["Replacement"])
+    stop(eurostar, "Frethun", {1.81, 50.90}, ["rail"], ["Eurostar"])
+
+    assert [%{meta: ebbsfleet}] = "ebbsfleet" |> search() |> results(:station)
+    assert ebbsfleet =~ "National Rail"
+    assert [%{meta: frethun}] = "frethun" |> search() |> results(:station)
+    assert frethun =~ "Regional rail"
+  end
+
   test "lists a line that is in two agencies' data once", %{london: london, north: north} do
     path = [[-0.20, 51.52], [-0.05, 51.52]]
-    britain = feed("britain", "National Rail", [[-6.0, 50.0], [2.0, 58.0]])
+    britain = feed("gb-rail", "National Rail", [[-6.0, 50.0], [2.0, 58.0]])
 
     route(london, "3", "rail", "Elizabeth line", path)
     route(britain, "4", "rail", nil, path, "Elizabeth line")
@@ -132,7 +159,7 @@ defmodule Transitmaps.FinderTest do
     # Its namesake in another city is another line.
     route(north, "6", "metro", "Northern", [[-2.3, 53.4], [-2.1, 53.4]])
 
-    assert [%{name: "Elizabeth line", meta: "National Rail · London Lines"}] =
+    assert [%{name: "Elizabeth line", meta: "Regional rail · London Lines"}] =
              "elizabeth" |> search(@london) |> results(:line)
 
     assert ["Metro · London Lines", "Metro · Northern Trams"] =

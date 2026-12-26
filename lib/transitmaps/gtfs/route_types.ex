@@ -8,15 +8,20 @@ defmodule Transitmaps.Gtfs.RouteTypes do
 
   def categories, do: @categories
 
-  @doc "What the menu and search results call a category."
-  def label("metro"), do: "Metro"
-  def label("tram"), do: "Tram"
-  def label("rail"), do: "National Rail"
-  def label("intercity"), do: "Intercity"
-  def label("bus"), do: "Bus"
-  def label("coach"), do: "Coach"
-  def label("ferry"), do: "Ferry"
-  def label(category), do: category
+  @doc """
+  What the menu and search results call a category. Rail is "National Rail" in
+  Britain (`national_rail?`) and "Regional rail" elsewhere.
+  """
+  def label(category, national_rail? \\ false)
+  def label("metro", _national_rail?), do: "Metro"
+  def label("tram", _national_rail?), do: "Tram"
+  def label("rail", true), do: "National Rail"
+  def label("rail", false), do: "Regional rail"
+  def label("intercity", _national_rail?), do: "Intercity"
+  def label("bus", _national_rail?), do: "Bus"
+  def label("coach", _national_rail?), do: "Coach"
+  def label("ferry", _national_rail?), do: "Ferry"
+  def label(category, _national_rail?), do: category
 
   @doc "Default line color per category when the feed doesn't provide one."
   def default_color("metro"), do: "#E32017"

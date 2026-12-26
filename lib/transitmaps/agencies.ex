@@ -67,31 +67,48 @@ defmodule Transitmaps.Agencies do
   end
 
   @doc """
-  Every agency the map can draw: `%{id, label, bounds, counts}`, where
-  `bounds` is `[[west, south], [east, north]]` and `counts` maps each mode
-  to its route count.
+  Every agency the map can draw: `%{id, label, bounds, counts, drawn}`, where
+  `bounds` is `[[west, south], [east, north]]`, `counts` maps each mode to
+  its route count, and `drawn` lists the modes with a route that has a path.
+  National Rail's ferries have none: the map shows their stops and no line.
   """
   def list_feeds do
-    counts =
+    modes =
       from(r in Route,
         group_by: [r.feed_id, r.category],
-        select: {r.feed_id, r.category, count(r.id)}
+        select:
+          {r.feed_id, %{category: r.category, routes: count(r.id), paths: count(r.geometry)}}
       )
       |> Repo.all()
-      |> Enum.group_by(&elem(&1, 0), fn {_feed, category, count} -> {category, count} end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
     from(f in Feed, where: not is_nil(f.min_lon), order_by: f.label)
     |> Repo.all()
     |> Enum.map(fn feed ->
+      modes = Map.get(modes, feed.id, [])
+
       %{
         id: feed.id,
+        name: feed.name,
         label: feed.label || feed.name,
         catalog_id: feed.catalog_id,
         bounds: [[feed.min_lon, feed.min_lat], [feed.max_lon, feed.max_lat]],
-        counts: feed.id |> then(&Map.get(counts, &1, [])) |> Map.new()
+        counts: Map.new(modes, &{&1.category, &1.routes}),
+        drawn: for(mode <- modes, mode.paths > 0, do: mode.category)
       }
     end)
   end
+
+  # The hand-curated British feeds. Transport for London's rail, the Overground
+  # and the Elizabeth line, is part of the National Rail network.
+  @british ~w(gb-rail tfl)
+
+  @doc """
+  Whether the rail that `feed` (from `list_feeds/0`) runs is National Rail.
+  Everyone else's is regional.
+  """
+  def national_rail?(%{name: name}), do: name in @british
+  def national_rail?(_feed), do: false
 
   @doc "Import records for `catalog_ids`, keyed by catalog id."
   def imports(catalog_ids) do

@@ -4,22 +4,24 @@ defmodule TransitmapsWeb.MapLive do
   alias Transitmaps.{Agencies, Catalog, Cities, Finder, Geometry, Lines}
   alias Transitmaps.Gtfs.RouteTypes
 
+  # A mode's name depends on where the map is (see mode_name/3), so the
+  # groups only list the modes and what each one is.
   @mode_groups [
     {"rail", "Rail",
      [
-       {"metro", RouteTypes.label("metro"), "Underground and subway"},
-       {"tram", RouteTypes.label("tram"), "Light rail and streetcar"},
-       {"rail", RouteTypes.label("rail"), "Regional and commuter rail"},
-       {"intercity", RouteTypes.label("intercity"), "Long-distance and high-speed"}
+       {"metro", "Underground and subway"},
+       {"tram", "Light rail and streetcar"},
+       {"rail", "Regional and commuter rail"},
+       {"intercity", "Long-distance and high-speed"}
      ]},
     {"road", "Road",
      [
-       {"bus", RouteTypes.label("bus"), "Local bus services"},
-       {"coach", RouteTypes.label("coach"), "Intercity road services"}
+       {"bus", "Local bus services"},
+       {"coach", "Intercity road services"}
      ]},
     {"water", "Water",
      [
-       {"ferry", RouteTypes.label("ferry"), "Passenger boat services"}
+       {"ferry", "Passenger boat services"}
      ]}
   ]
 
@@ -40,9 +42,7 @@ defmodule TransitmapsWeb.MapLive do
   @default_details ~w(labels lines stops)
   @details ~w(labels lines stops)
   @place_ids for {id, _label} <- @place_groups, do: id
-  @mode_ids for {_group, _label, modes} <- @mode_groups,
-                {id, _label, _description} <- modes,
-                do: id
+  @mode_ids for {_group, _label, modes} <- @mode_groups, {id, _description} <- modes, do: id
   @visual_counts %{
     "metro" => 62,
     "tram" => 18,
@@ -313,6 +313,20 @@ defmodule TransitmapsWeb.MapLive do
         {:noreply, socket}
     end
   end
+
+  # Every switch back to its default, every agency shown again. The menu stays
+  # open, and the Filters button takes the focus from the Reset row that goes.
+  def handle_event("reset-filters", _params, socket) do
+    {:noreply,
+     socket
+     |> put_enabled(MapSet.new(@default_enabled))
+     |> assign(:details, MapSet.new(@default_details))
+     |> push_event("details-changed", %{enabled: @default_details})
+     |> put_places(MapSet.new(@place_ids))
+     |> put_hidden(MapSet.new())}
+  end
+
+  def handle_event("show-transit", _params, socket), do: {:noreply, show_transit(socket)}
 
   # From the empty-view prompt: an empty box, with what is near the view.
   def handle_event("search-here", _params, socket) do
@@ -684,7 +698,14 @@ defmodule TransitmapsWeb.MapLive do
 
   # What the map hook needs to decide which agencies are on screen,
   # and which modes each runs, so it never asks an agency for one it doesn't.
-  defp map_feeds(feeds), do: Enum.map(feeds, &Map.take(&1, [:id, :bounds, :counts]))
+  # `national_rail` tells the map whose rail is National Rail.
+  defp map_feeds(feeds) do
+    Enum.map(feeds, fn feed ->
+      feed
+      |> Map.take([:id, :bounds, :counts])
+      |> Map.put(:national_rail, Agencies.national_rail?(feed))
+    end)
+  end
 
   defp put_enabled(socket, enabled) do
     socket
@@ -698,6 +719,46 @@ defmodule TransitmapsWeb.MapLive do
     |> assign(:hidden, hidden)
     |> push_event("agencies-hidden", %{hidden: MapSet.to_list(hidden)})
     |> push_url_state()
+  end
+
+  # The modes that the agencies in view run.
+  defp run_modes(feeds) do
+    for feed <- feeds, {cat, count} <- feed.counts, count > 0, uniq: true, do: cat
+  end
+
+  # Why the map shows nothing: every agency in view is hidden, or none of the
+  # modes they run is switched on. Nothing when there is something to see.
+  defp nothing_shown(%{visible_feeds: []}), do: nil
+
+  defp nothing_shown(%{visible_feeds: feeds, hidden: hidden, enabled: enabled}) do
+    case Enum.reject(feeds, &MapSet.member?(hidden, &1.id)) do
+      [] ->
+        :all_hidden
+
+      shown ->
+        modes = run_modes(shown)
+        if modes != [] and not Enum.any?(modes, &MapSet.member?(enabled, &1)), do: :modes_off
+    end
+  end
+
+  defp nothing_shown_text(:all_hidden), do: "Every agency here is hidden."
+  defp nothing_shown_text(:modes_off), do: "Every kind of transit here is switched off."
+
+  # Switches on the modes the agencies in view run, the ones on by default if
+  # they run any, and shows every agency in view.
+  defp show_transit(socket) do
+    %{visible_feeds: feeds, enabled: enabled, hidden: hidden} = socket.assigns
+    modes = run_modes(feeds)
+
+    wanted =
+      case Enum.filter(modes, &(&1 in @default_enabled)) do
+        [] -> modes
+        on_by_default -> on_by_default
+      end
+
+    socket
+    |> put_enabled(Enum.into(wanted, enabled))
+    |> put_hidden(Enum.reduce(feeds, hidden, &MapSet.delete(&2, &1.id)))
   end
 
   defp put_places(socket, places) do
@@ -857,7 +918,7 @@ defmodule TransitmapsWeb.MapLive do
   defp group_categories(group, counts) do
     case List.keyfind(@mode_groups, group, 0) do
       {_id, _label, modes} ->
-        for {cat, _label, _description} <- modes, Map.get(counts, cat, 0) > 0, do: cat
+        for {cat, _description} <- modes, Map.get(counts, cat, 0) > 0, do: cat
 
       nil ->
         []
@@ -873,16 +934,10 @@ defmodule TransitmapsWeb.MapLive do
 
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, changes: changed_count(assigns), unseen: nothing_shown(assigns))
+
     ~H"""
     <Layouts.app flash={@flash}>
-      <:aside>
-        <span :if={@view_known?} id="view-summary" class="ui-num">
-          {agencies_label(length(@visible_feeds))}<span class="ui-sep">·</span>{routes_label(
-            total_routes(@counts)
-          )} in view
-        </span>
-      </:aside>
-
       <h1 class="ui-sr-only">Transit map</h1>
 
       <div id="transit-explorer" class="tm-explorer">
@@ -983,6 +1038,23 @@ defmodule TransitmapsWeb.MapLive do
           </button>
         </div>
 
+        <div
+          :if={@unseen != nil and not @menu_open? and not @search_open?}
+          id="nothing-shown"
+          class="ui-panel tm-empty-view"
+          role="status"
+        >
+          <p>{nothing_shown_text(@unseen)}</p>
+          <button
+            id="nothing-shown-show"
+            type="button"
+            phx-click="show-transit"
+            class="ui-button ui-button--small"
+          >
+            Show transit
+          </button>
+        </div>
+
         <.download_notices requests={@requests} feeds={@feeds} imports={@imports} />
 
         <%!--
@@ -1049,8 +1121,8 @@ defmodule TransitmapsWeb.MapLive do
               class="ui-button ui-button--compact tm-on-map"
             >
               Filters
-              <span :if={hidden_count(assigns) > 0} class="tm-menu-count">
-                · {hidden_count(assigns)} off
+              <span :if={@changes > 0} class="tm-menu-count">
+                · {@changes}<span class="ui-sr-only"> changed</span>
               </span>
             </button>
           </div>
@@ -1071,63 +1143,17 @@ defmodule TransitmapsWeb.MapLive do
           />
 
           <section :if={@menu_open?} id="map-menu" aria-label="Map filters" class="tm-menu">
-            <section
-              id="agency-menu"
-              class="tm-menu-section"
-              aria-labelledby="agency-menu-title"
-            >
-              <h2 id="agency-menu-title" class="ui-panel-title">Agencies</h2>
-              <div id="package-menu">
-                <button
-                  id="packages-toggle"
-                  type="button"
-                  phx-click="toggle-packages"
-                  aria-expanded={to_string(@packages_open?)}
-                  aria-controls="packages"
-                  class="tm-disclosure"
-                >
-                  Regional packs <span class="ui-panel-title-aside">{length(@packages)} regions</span>
-                </button>
-                <div :if={@packages_open?} id="packages">
-                  <p class="ui-hint">Every agency of a region in one go.</p>
-                  <div
-                    :for={{region, packages} <- packages_by_region(@packages)}
-                    id={"packages-#{dom_key(region)}"}
-                  >
-                    <h3 class="ui-label tm-region">{region}</h3>
-                    <ul class="tm-list">
-                      <.package_row
-                        :for={package <- packages}
-                        id={"package-#{package.id}"}
-                        package={package}
-                        progress={package_progress(package, @feeds, @imports)}
-                      />
-                    </ul>
-                  </div>
-                </div>
-              </div>
-
-              <h3 class="ui-label tm-subhead">
-                In view <span class="ui-panel-title-aside ui-num">{length(@visible_feeds)}</span>
-              </h3>
-              <ul :if={@visible_feeds != []} id="agencies-in-view" class="tm-list">
-                <li :for={feed <- @visible_feeds}>
-                  <.toggle
-                    id={"agency-toggle-#{feed.id}"}
-                    on={not MapSet.member?(@hidden, feed.id)}
-                    phx-click="toggle-agency"
-                    phx-value-id={feed.id}
-                    label={feed.label}
-                  />
-                </li>
-              </ul>
-              <p :if={@visible_feeds == [] and @view_known?} id="agencies-in-view" class="ui-empty">
-                No agencies downloaded here yet. Search to add one.
-              </p>
-              <p :if={not @view_known?} id="agencies-in-view" class="ui-loading" role="status">
-                Loading the agencies in view…
-              </p>
-            </section>
+            <div :if={@changes > 0} id="filters-changes" class="tm-changes">
+              <span>{changes_label(@changes)}</span>
+              <button
+                id="filters-reset"
+                type="button"
+                phx-click={JS.push("reset-filters") |> JS.focus(to: "#map-menu-button")}
+                class="ui-button ui-button--small"
+              >
+                Reset
+              </button>
+            </div>
 
             <section
               :for={{group, group_label, modes} <- mode_groups()}
@@ -1149,17 +1175,18 @@ defmodule TransitmapsWeb.MapLive do
                 </button>
               </h2>
               <ul class="tm-list">
-                <li :for={{cat, label, _description} <- modes}>
+                <li :for={{cat, _description} <- modes}>
                   <.toggle
                     id={"layer-toggle-#{cat}"}
                     on={MapSet.member?(@enabled, cat)}
                     phx-click="toggle"
                     phx-value-cat={cat}
                     disabled={route_count(@counts, cat) == 0}
-                    title={route_count(@counts, cat) == 0 && "No #{label} routes in view"}
-                    label={label}
-                    swatch={RouteTypes.default_color(cat)}
-                    count={route_count(@counts, cat)}
+                    title={
+                      route_count(@counts, cat) == 0 &&
+                        "No #{mode_name(cat, @visible_feeds, @view)} routes in view"
+                    }
+                    label={mode_name(cat, @visible_feeds, @view)}
                   />
                 </li>
               </ul>
@@ -1210,6 +1237,68 @@ defmodule TransitmapsWeb.MapLive do
                 </li>
               </ul>
               <p class="ui-hint">Places appear from zoom 14 · © OpenStreetMap</p>
+            </section>
+
+            <section
+              id="agency-menu"
+              class="tm-menu-section"
+              aria-labelledby="agency-menu-title"
+            >
+              <h2 id="agency-menu-title" class="ui-panel-title">
+                Agencies in view
+                <span class="ui-panel-title-aside ui-num">{length(@visible_feeds)}</span>
+              </h2>
+              <ul :if={@visible_feeds != []} id="agencies-in-view" class="tm-list">
+                <li :for={feed <- @visible_feeds}>
+                  <.toggle
+                    id={"agency-toggle-#{feed.id}"}
+                    on={not MapSet.member?(@hidden, feed.id)}
+                    phx-click="toggle-agency"
+                    phx-value-id={feed.id}
+                    label={feed.label}
+                  />
+                </li>
+              </ul>
+              <p :if={@visible_feeds == [] and @view_known?} id="agencies-in-view" class="ui-empty">
+                No agencies downloaded here yet. Search to add one.
+              </p>
+              <p :if={not @view_known?} id="agencies-in-view" class="ui-loading" role="status">
+                Loading the agencies in view…
+              </p>
+            </section>
+
+            <section id="packages-menu" class="tm-menu-section" aria-labelledby="packages-menu-title">
+              <h2 id="packages-menu-title" class="ui-panel-title">
+                <button
+                  id="packages-toggle"
+                  type="button"
+                  phx-click="toggle-packages"
+                  aria-expanded={to_string(@packages_open?)}
+                  aria-controls="packages"
+                  class="tm-disclosure"
+                >
+                  Regional packs <span class="ui-panel-title-aside">{length(@packages)} regions</span>
+                </button>
+              </h2>
+              <div id="package-menu">
+                <div :if={@packages_open?} id="packages">
+                  <p class="ui-hint">Every agency of a region in one go.</p>
+                  <div
+                    :for={{region, packages} <- packages_by_region(@packages)}
+                    id={"packages-#{dom_key(region)}"}
+                  >
+                    <h3 class="ui-label tm-region">{region}</h3>
+                    <ul class="tm-list">
+                      <.package_row
+                        :for={package <- packages}
+                        id={"package-#{package.id}"}
+                        package={package}
+                        progress={package_progress(package, @feeds, @imports)}
+                      />
+                    </ul>
+                  </div>
+                </div>
+              </div>
             </section>
 
             <div :if={@feeds == []} id="empty-feed-notice" class="tm-menu-section">
@@ -1283,23 +1372,41 @@ defmodule TransitmapsWeb.MapLive do
   defp agencies_label(1), do: "1 agency"
   defp agencies_label(count), do: "#{format_count(count)} agencies"
 
-  defp routes_label(1), do: "1 route"
-  defp routes_label(count), do: "#{format_count(count)} routes"
+  # What the Filters button counts: every switch that is not at its default,
+  # whether or not its agency or mode is in view, so a closed menu still says
+  # the map is not showing everything.
+  defp changed_count(assigns) do
+    modes =
+      Enum.count(
+        @mode_ids,
+        &(MapSet.member?(assigns.enabled, &1) != Enum.member?(@default_enabled, &1))
+      )
 
-  # "Metro · National Rail", in the menu's words for each mode.
-  defp modes_label(categories), do: Enum.map_join(categories, " · ", &RouteTypes.label/1)
+    details =
+      Enum.count(
+        @details,
+        &(MapSet.member?(assigns.details, &1) != Enum.member?(@default_details, &1))
+      )
 
-  # How many of the things the menu switches are off right now, so a closed
-  # menu still says the map isn't showing everything.
-  defp hidden_count(assigns) do
-    modes_off =
-      Enum.count(@mode_ids, fn cat ->
-        Map.get(assigns.counts, cat, 0) > 0 and not MapSet.member?(assigns.enabled, cat)
-      end)
+    places = Enum.count(@place_ids, &(not MapSet.member?(assigns.places, &1)))
 
-    agencies_off = Enum.count(assigns.visible_feeds, &MapSet.member?(assigns.hidden, &1.id))
+    modes + details + places + MapSet.size(assigns.hidden)
+  end
 
-    modes_off + agencies_off
+  defp changes_label(1), do: "1 change"
+  defp changes_label(count), do: "#{count} changes"
+
+  # Rail goes by its name in the middle of the map: National Rail in Britain,
+  # regional rail elsewhere.
+  defp mode_name(category, feeds, view),
+    do: RouteTypes.label(category, view != nil and in_britain?(view, feeds))
+
+  defp in_britain?([[west, south], [east, north]], feeds) do
+    {lon, lat} = {(west + east) / 2, (south + north) / 2}
+
+    Enum.any?(feeds, fn %{bounds: [[w, s], [e, n]]} = feed ->
+      Agencies.national_rail?(feed) and lon >= w and lon <= e and lat >= s and lat <= n
+    end)
   end
 
   # Catalog ids are free text; DOM ids keep only the safe characters.
@@ -1318,8 +1425,6 @@ defmodule TransitmapsWeb.MapLive do
   attr :id, :string, required: true
   attr :on, :boolean, required: true
   attr :label, :string, required: true
-  attr :swatch, :string, default: nil, doc: "a colour from the data, shown as a legend mark"
-  attr :count, :integer, default: nil
   attr :rest, :global, include: ~w(disabled title)
 
   # A row that switches one thing on the map, drawn as a checkbox.
@@ -1334,15 +1439,7 @@ defmodule TransitmapsWeb.MapLive do
       {@rest}
     >
       <span class="tm-check" aria-hidden="true"></span>
-      <span
-        :if={@swatch}
-        class="tm-swatch-line"
-        style={"--swatch: #{@swatch}"}
-        aria-hidden="true"
-      >
-      </span>
       <span class="tm-toggle-label ui-truncate">{@label}</span>
-      <span :if={@count} class="tm-toggle-count ui-mono">{format_count(@count)}</span>
     </button>
     """
   end
@@ -1369,7 +1466,7 @@ defmodule TransitmapsWeb.MapLive do
           []
 
         stations != [] ->
-          rows = Enum.map(stations, &in_view_row/1)
+          rows = Enum.map(stations, &in_view_row(&1, assigns.feeds))
           [%{kind: :station, label: "Stations in view", count: count, results: rows}]
 
         agencies != [] ->
@@ -1477,11 +1574,11 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   # In the list of stations in view the city goes without saying.
-  defp in_view_row(%{entry: station} = result) do
+  defp in_view_row(%{entry: station} = result, feeds) do
     lines = Enum.join(station.line_names, ", ")
+    modes = Finder.station_modes(station, feeds)
 
-    meta =
-      [modes_label(station.categories), lines] |> Enum.reject(&(&1 == "")) |> Enum.join(" · ")
+    meta = [Enum.join(modes, " · "), lines] |> Enum.reject(&(&1 == "")) |> Enum.join(" · ")
 
     %{result | meta: meta}
   end
@@ -1810,7 +1907,6 @@ defmodule TransitmapsWeb.MapLive do
   defp percent(part, total), do: round(part * 100 / total)
 
   defp route_count(counts, cat), do: Map.get(counts, cat, 0)
-  defp total_routes(counts), do: counts |> Map.values() |> Enum.sum()
 
   # Thousands are grouped from 10,000 up (DESIGN.md section 11).
   defp format_count(count) when count >= 10_000 do

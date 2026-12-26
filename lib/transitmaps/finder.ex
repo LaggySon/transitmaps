@@ -126,7 +126,7 @@ defmodule Transitmaps.Finder do
   defp best(:station, words, context, opts, limit) do
     words
     |> Stations.matches(context.view, opts)
-    |> take(limit, &{-&1.lines, &1.name}, &station_result/1)
+    |> take(limit, &{-&1.lines, &1.name}, &station_result(&1, context.feeds))
   end
 
   defp best(:line, words, context, opts, limit) do
@@ -135,7 +135,8 @@ defmodule Transitmaps.Finder do
     |> one_per_line()
     |> take(limit, & &1.name, fn line ->
       agency = if line.agency != line.name, do: line.agency
-      meta = join([RouteTypes.label(line.category), agency])
+      mode = mode_label(line.category, [line.feed_id], context.feeds)
+      meta = join([mode, agency])
       result(:line, line.key, line.name, meta, line)
     end)
   end
@@ -206,9 +207,25 @@ defmodule Transitmaps.Finder do
   defp result(kind, key, name, meta, entry),
     do: %{key: key, kind: kind, name: name, meta: meta, entry: entry}
 
-  defp station_result(station) do
-    modes = Enum.map(station.categories, &RouteTypes.label/1)
-    result(:station, station.key, station.name, join([station.place | modes]), station)
+  defp station_result(station, feeds) do
+    meta = join([station.place | station_modes(station, feeds)])
+    result(:station, station.key, station.name, meta, station)
+  end
+
+  @doc """
+  What a station's modes are called. Its rail is National Rail when a British
+  feed runs it there, whoever else does.
+  """
+  def station_modes(station, feeds) do
+    Enum.map(station.categories, fn category ->
+      feed_ids = for {feed_id, ^category} <- station.served, do: feed_id
+      mode_label(category, feed_ids, feeds)
+    end)
+  end
+
+  defp mode_label(category, feed_ids, feeds) do
+    national? = Enum.any?(feeds, &(&1.id in feed_ids and Agencies.national_rail?(&1)))
+    RouteTypes.label(category, national?)
   end
 
   defp agency_result(agency),
@@ -245,7 +262,7 @@ defmodule Transitmaps.Finder do
     {count, stations} =
       if view, do: Stations.in_view(view, categories, hidden), else: {0, []}
 
-    listed = %{stations: {count, told_apart(Enum.map(stations, &station_result/1))}}
+    listed = %{stations: {count, told_apart(Enum.map(stations, &station_result(&1, feeds)))}}
 
     if stations == [],
       do: Map.put(listed, :agencies, not_on_map(view, feeds)),

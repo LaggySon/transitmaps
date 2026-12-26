@@ -22,6 +22,22 @@ test("opens and closes the filter menu", async ({page}) => {
   await expect(page.locator("#map-menu")).toHaveCount(0)
 })
 
+test("counts the switches it changed, and Reset puts them back", async ({page}) => {
+  const button = page.locator("#map-menu-button")
+  await button.click()
+  await page.locator("#layer-toggle-metro").click({force: true})
+  await expect(button).toContainText("Filters · 1")
+  await expect(page.locator("#filters-changes")).toContainText("1 change")
+
+  await page.locator("#filters-reset").click()
+  await expect(page.locator("#layer-toggle-metro")).toHaveAttribute("aria-checked", "true")
+  await expect(button).not.toContainText("Filters ·")
+  await expect(page.locator("#filters-reset")).toHaveCount(0)
+  // The Reset row is gone, so the focus goes to the button that opened the menu.
+  await expect(button).toBeFocused()
+  await expect(page.locator("#map-menu")).toBeVisible()
+})
+
 test("toggles map details and transit layers", async ({page}) => {
   await page.locator("#map-menu-button").click()
   const labels = page.locator("#map-detail-labels")

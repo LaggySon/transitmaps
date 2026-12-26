@@ -15,6 +15,7 @@ import {DARK_LINE, fadedLineColor, lineNameColor, readPalette, watchColorScheme,
 import {NearbyPhotos, nearbyPhotosHtml} from "./nearby_photos"
 import {DepartureBoard} from "./station_departures"
 import {STATION_MERGE_KM, departureIds, kmScale, lineKey, listOf, mergeColocatedStops, pickStation} from "./station_merge"
+import {rememberView, startView} from "./start_view"
 
 const TILE_UPSTREAM = "https://tiles.openfreemap.org"
 const tileProxyUrl = (path) => `${location.origin}/tiles${path}`
@@ -25,10 +26,6 @@ const routeThroughProxy = (url) =>
 
 // The query parameters MapLive reads the menu's state from.
 const URL_STATE_KEYS = ["modes", "details", "places", "hide"]
-
-// Where the map opens, unless the URL hash already names a view. The server
-// warms its cache for the agencies here (GeoJsonCache's @opening_view).
-const DEFAULT_VIEW = {center: [-2.0, 53.8], zoom: 5.5}
 
 // The map's credits fold this long after it loads, or at the first touch of
 // the map (CREDITS_FOLD_EVENTS), whichever comes first.
@@ -87,7 +84,6 @@ const MODE_LABEL = {
   ferry: "Ferry",
   coach: "Coach",
   bus: "Bus",
-  rail: "National Rail",
   intercity: "Intercity",
   tram: "Tram",
   metro: "Metro",
@@ -117,17 +113,6 @@ const lineWidth = (scale = 1, offset = 0) => [
   ...LINE_WIDTHS.flatMap(([zoom, width]) => [zoom, Math.max(1, width * scale + offset)]),
 ]
 
-// Mode brand colours mirror Transitmaps.Gtfs.RouteTypes.default_color/1 so a
-// station's mode headings read the same as the toggles in the layers menu.
-const MODE_COLOR = {
-  metro: "#E32017",
-  tram: "#00A65F",
-  rail: "#1D4ED8",
-  intercity: "#7C3AED",
-  bus: "#D97706",
-  coach: "#B45309",
-  ferry: "#0891B2",
-}
 // Reading order for a station's services: fixed rail modes first, then road,
 // then water — the order a passenger scans an interchange, not alphabetical.
 const STATION_MODE_ORDER = ["metro", "rail", "intercity", "tram", "bus", "coach", "ferry"]
@@ -137,6 +122,12 @@ const modeRank = (category) => {
 }
 const titleCase = (value) =>
   String(value || "").replace(/(^|[\s-])\w/g, (match) => match.toUpperCase())
+// What a mode is called. Rail is National Rail when it comes from the national
+// feed, and regional rail otherwise (Transitmaps.Gtfs.RouteTypes.label/2).
+const modeLabel = (category, nationalRail = false) => {
+  if (category === "rail") return nationalRail ? "National Rail" : "Regional rail"
+  return MODE_LABEL[category] || titleCase(category)
+}
 
 // Grows a marker dimension with the number of services meeting at a stop.
 // Responses cached before interchange counts were served carry no count, so
@@ -399,7 +390,7 @@ const TransitMap = {
       this.map = new maplibregl.Map({
         container: this.el,
         style: BASEMAP_STYLE,
-        ...DEFAULT_VIEW,
+        ...startView(),
         // The view lives in the URL hash, so a place on the map can be shared.
         hash: "map",
         minZoom: 4,
@@ -427,6 +418,7 @@ const TransitMap = {
       this.showMapError(error)
       return
     }
+    rememberView(this.map)
 
     this.map.on("error", (event) => {
       console.error("MapLibre error:", event.error)
@@ -1093,7 +1085,7 @@ const TransitMap = {
   openLinePanel(lngLat, props, category, {candidates = [], history = "push", fit = "always", focus = true} = {}) {
     const title = props.name || "Transit route"
     const meta = [
-      MODE_LABEL[category] || titleCase(category),
+      modeLabel(category, this.isNationalRail(props.feed)),
       props.agency !== title && props.agency,
       props.long_name !== title && props.long_name,
     ]
@@ -1138,25 +1130,13 @@ const TransitMap = {
       })
     )
 
-    const feed = this.feedOfLine(category, props)
-    if (feed !== undefined) {
-      this.linePanel = new LinePanel(element.querySelector("[data-line-stops]"), {
-        feed,
-        line,
-        near: lngLat,
-        onStation: (station) => this.showStation(station),
-      })
-      this.linePanel.start()
-    }
-  },
-
-  // The agency whose loaded lines hold this one.
-  feedOfLine(category, {agency, name, color}) {
-    return this.activeFeeds().find((id) =>
-      this.lines(id, category).some(
-        ({properties}) => properties.agency === agency && properties.name === name && properties.color === color
-      )
-    )
+    this.linePanel = new LinePanel(element.querySelector("[data-line-stops]"), {
+      feed: props.feed,
+      line,
+      near: lngLat,
+      onStation: (station) => this.showStation(station),
+    })
+    this.linePanel.start()
   },
 
   openPlacePanel(lngLat, props) {
@@ -1511,6 +1491,13 @@ const TransitMap = {
       }
       if (!response.ok) throw new Error(`Could not load ${key}`)
       const data = await response.json()
+      // Lines are marked with the agency they came from: what its rail is
+      // called depends on it, and /api/line asks for it.
+      const feed = Number(feedId)
+      ;(data.features || []).forEach(({properties}) => {
+        properties.feed = feed
+        if (Array.isArray(properties.lines)) properties.lines.forEach((line) => (line.feed = feed))
+      })
       this.feedData.set(key, data)
       return data
     })()
@@ -2428,7 +2415,6 @@ const TransitMap = {
             return (
               `<section class="tm-detail-mode">` +
               `<header class="tm-detail-mode-head">` +
-              this.swatchHtml(group.color) +
               `<span class="ui-label">${this.escapeHtml(group.label)}</span>` +
               operatorHtml +
               `<span class="tm-detail-count ui-mono">${group.lines.length}</span>` +
@@ -2774,10 +2760,11 @@ const TransitMap = {
 
       const category = line.category || fallbackCategory || "other"
       const agency = line.agency && line.agency !== label ? line.agency : null
-      const group = groups.get(category) || {category, lines: [], seen: new Set()}
+      const group = groups.get(category) || {category, national: false, lines: [], seen: new Set()}
 
       if (group.seen.has(lineKey(line))) return
       group.seen.add(lineKey(line))
+      group.national = group.national || this.isNationalRail(line.feed)
       const route = {category, agency: line.agency ?? null, name: line.name ?? null, color: line.color ?? null}
       group.lines.push({label, agency, color: line.color, route: line.drawn === false ? null : route})
       groups.set(category, group)
@@ -2787,12 +2774,16 @@ const TransitMap = {
       .sort((a, b) => modeRank(a.category) - modeRank(b.category) || a.category.localeCompare(b.category))
       .map((group) => ({
         category: group.category,
-        label: MODE_LABEL[group.category] || titleCase(group.category),
-        color: MODE_COLOR[group.category] || "#6e6e73",
+        label: modeLabel(group.category, group.national),
         lines: group.lines.sort((a, b) =>
           a.label.localeCompare(b.label, undefined, {numeric: true, sensitivity: "base"})
         ),
       }))
+  },
+
+  // Whether a feed is the national rail feed, as data-feeds says.
+  isNationalRail(feedId) {
+    return this.feeds.some((feed) => feed.id === Number(feedId) && feed.national_rail)
   },
 
   // The operator to caption a mode group with — only when every line in the

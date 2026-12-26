@@ -35,13 +35,15 @@ defmodule TransitmapsWeb.Layouts do
 
   def app(assigns) do
     ~H"""
-    <a class="ui-skip-link" href="#main">Skip to the map</a>
+    <a class="ui-skip-link" href="#" phx-click={JS.focus(to: ".maplibregl-canvas")}>
+      Skip to the map
+    </a>
     <div id="app-shell" class="ui-shell ui-shell--fill">
       <header class="ui-topbar">
         <span class="ui-brand">
           <span class="ui-brand-mark" aria-hidden="true"></span>Transit Maps
         </span>
-        <div class="ui-topbar-aside">
+        <div :if={@aside != []} class="ui-topbar-aside">
           {render_slot(@aside)}
         </div>
       </header>

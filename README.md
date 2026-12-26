@@ -74,6 +74,41 @@ Forward step through it:
 
 (Shown unencoded; a `#` or `&` in a value is percent-encoded.)
 
+## The filter menu
+
+Filters sit in one menu under the search box. It lists the kinds of transit
+(rail, road, water), the map details, the places, the agencies in view, and
+the regional packs, in that order. The Filters button counts the switches that
+differ from the defaults, agencies hidden included, so a closed menu still says
+what is left out (`Filters · 2`). Its first row says how many changes there are
+and has a Reset that puts every switch back, shows every agency and clears the
+parameters from the address.
+
+When the agencies in view run no transit that is switched on, or every one is
+hidden, the map says so and offers to show transit. Rail is called "National
+Rail" while the middle of the map is in Britain, as are the rail lines and
+stations of the two British feeds (`gb-rail` and `tfl`), and "Regional rail"
+everywhere else.
+
+The menu's state is in the query string (`modes`, `details`, `places`, `hide`),
+so a shared link keeps it.
+
+## Where the map opens
+
+An address with a `#map=zoom/lat/lng` view opens there. Otherwise the map
+opens where the visitor last left it (kept in this browser's `localStorage`,
+under `transitmaps:view`). A first visit opens on the visitor's country, found
+from their time zone (`assets/js/time_zone_views.js`, with tzdata's zone table
+and GeoNames' cities, CC BY 4.0). A zone without a box of its own, Britain's
+among them, opens on the default view of Britain. The visual suite always
+opens on the default view.
+
+## Sharing
+
+Pages carry description and Open Graph and Twitter tags. A link shared to a
+chat or a feed shows `priv/static/images/share.jpg`, a picture of the map, at
+1200 × 630. Its addresses are absolute, from the endpoint's URL.
+
 ## Agencies
 
 Every imported feed is an agency the map can draw. Its service area (the

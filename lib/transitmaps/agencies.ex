@@ -85,6 +85,7 @@ defmodule Transitmaps.Agencies do
     |> Enum.map(fn feed ->
       %{
         id: feed.id,
+        name: feed.name,
         label: feed.label || feed.name,
         catalog_id: feed.catalog_id,
         bounds: [[feed.min_lon, feed.min_lat], [feed.max_lon, feed.max_lat]],
@@ -92,6 +93,17 @@ defmodule Transitmaps.Agencies do
       }
     end)
   end
+
+  # The hand-curated British feeds. Transport for London's rail, the Overground
+  # and the Elizabeth line, is part of the National Rail network.
+  @british ~w(gb-rail tfl)
+
+  @doc """
+  Whether the rail that `feed` (from `list_feeds/0`) runs is National Rail.
+  Everyone else's is regional.
+  """
+  def national_rail?(%{name: name}), do: name in @british
+  def national_rail?(_feed), do: false
 
   @doc "Import records for `catalog_ids`, keyed by catalog id."
   def imports(catalog_ids) do

@@ -75,7 +75,7 @@ defmodule TransitmapsWeb.MapLiveTest do
     view |> element("#map-menu-button") |> render_click()
     refute has_element?(view, "#map-menu input")
     refute has_element?(view, "#search-menu")
-    assert has_element?(view, "#map-menu #agency-menu #packages-toggle")
+    assert has_element?(view, "#map-menu #packages-menu #packages-toggle")
   end
 
   test "the results and the filters are never open together", %{conn: conn} do
@@ -537,10 +537,8 @@ defmodule TransitmapsWeb.MapLiveTest do
   test "offers to search where nothing is downloaded, once the map has said so", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
     refute has_element?(view, "#empty-view")
-    refute has_element?(view, "#view-summary")
-
     view |> element("#transit-map") |> render_hook("view", %{"feeds" => []})
-    assert has_element?(view, "#view-summary", "0 agencies")
+    assert has_element?(view, "#empty-view")
 
     search(view, "victoria")
     close_search(view, "victoria")
@@ -658,5 +656,222 @@ defmodule TransitmapsWeb.MapLiveTest do
              view,
              ~s{#transit-map[data-places='["culture","essentials","food","outdoors","shopping"]']}
            )
+  end
+
+  test "the menu lists the modes, details and places before the agencies and packs", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> element("#map-menu-button") |> render_click()
+
+    assert section_ids(view) == [
+             "layers-rail",
+             "layers-road",
+             "layers-water",
+             "details-menu",
+             "places-menu",
+             "agency-menu",
+             "packages-menu"
+           ]
+
+    assert has_element?(view, "#packages-menu-title", "Regional packs")
+  end
+
+  test "the Filters button counts what differs from the defaults", %{conn: conn} do
+    # The visual fixture agency runs every mode, so each one can be switched.
+    {:ok, view, _html} = live(conn, ~p"/?visual_test=1")
+    view |> element("#transit-map") |> render_hook("view", %{"feeds" => [1]})
+
+    refute has_element?(view, "#map-menu-button .tm-menu-count")
+
+    # A mode on by default counts when it is off, one off by default when it is on.
+    view |> element("#map-menu-button") |> render_click()
+    view |> element("#layer-toggle-metro") |> render_click()
+    assert has_element?(view, "#map-menu-button", ~r/Filters\s*·\s*1\s*changed/)
+    assert has_element?(view, "#filters-changes", "1 change")
+
+    view |> element("#layer-toggle-bus") |> render_click()
+    view |> element("#map-detail-labels") |> render_click()
+    view |> element("#place-toggle-food") |> render_click()
+    assert has_element?(view, "#map-menu-button", ~r/Filters\s*·\s*4\s*changed/)
+    assert has_element?(view, "#filters-changes", "4 changes")
+  end
+
+  test "agencies hidden count whether or not they are in view", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/?hide=7,8")
+
+    assert has_element?(view, "#map-menu-button", ~r/Filters\s*·\s*2\s*changed/)
+  end
+
+  test "Reset puts every switch back, shows every agency and clears the address", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/?modes=bus&details=lines&places=food&hide=7")
+
+    view |> element("#map-menu-button") |> render_click()
+    # Modes: bus on, the five defaults off. Details: two off. Places: four off. One agency hidden.
+    assert has_element?(view, "#filters-changes", "13 changes")
+
+    view |> element("#filters-reset") |> render_click()
+
+    refute has_element?(view, "#filters-changes")
+    refute has_element?(view, "#filters-reset")
+    refute has_element?(view, "#map-menu-button .tm-menu-count")
+    assert has_element?(view, "#map-menu #layer-toggle-metro[aria-checked='true']")
+    assert has_element?(view, "#map-menu #layer-toggle-bus[aria-checked='false']")
+    assert has_element?(view, "#map-detail-lines[aria-checked='true']")
+    assert has_element?(view, "#place-toggle-food[aria-checked='true']")
+
+    assert_push_event(view, "categories-changed", %{enabled: enabled})
+    assert Enum.sort(enabled) == ~w(ferry intercity metro rail tram)
+    assert_push_event(view, "details-changed", %{enabled: ["labels", "lines", "stops"]})
+    assert_push_event(view, "agencies-hidden", %{hidden: []})
+    assert_push_event(view, "url-state", %{query: ""})
+    assert has_element?(view, ~s{#transit-map[data-hidden='[]']})
+  end
+
+  test "the menu does not count the modes or show their numbers", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> element("#map-menu-button") |> render_click()
+    refute has_element?(view, ".tm-toggle-count")
+    refute has_element?(view, "#view-summary")
+    refute has_element?(view, ".ui-topbar-aside")
+  end
+
+  describe "when nothing in view is shown" do
+    @describetag :capture_log
+
+    alias Transitmaps.Gtfs.Importer
+    alias Transitmaps.GtfsFixture
+
+    setup do
+      GtfsFixture.write!("tmp/fixtures/tiny-gtfs.zip")
+      on_exit(fn -> File.rm("tmp/fixtures/tiny-gtfs.zip") end)
+      {:ok, feed} = Importer.import_feed("gb-rail", "tmp/fixtures/tiny-gtfs.zip")
+      %{feed: feed}
+    end
+
+    test "says every agency here is hidden, and shows them again", %{conn: conn, feed: feed} do
+      {:ok, view, _html} = live(conn, ~p"/?hide=#{feed.id}")
+      refute has_element?(view, "#nothing-shown")
+
+      report_view(view, [feed.id], @london)
+      assert has_element?(view, "#nothing-shown", "Every agency here is hidden.")
+      refute has_element?(view, "#empty-view")
+
+      view |> element("#nothing-shown-show") |> render_click()
+      refute has_element?(view, "#nothing-shown")
+      assert_push_event(view, "agencies-hidden", %{hidden: []})
+    end
+
+    test "says every kind of transit here is switched off, and switches on what is there", %{
+      conn: conn,
+      feed: feed
+    } do
+      {:ok, view, _html} = live(conn, ~p"/?modes=ferry")
+
+      report_view(view, [feed.id], @london)
+      assert has_element?(view, "#nothing-shown", "Every kind of transit here is switched off.")
+
+      view |> element("#nothing-shown-show") |> render_click()
+      refute has_element?(view, "#nothing-shown")
+      assert_push_event(view, "categories-changed", %{enabled: enabled})
+      assert "rail" in enabled
+    end
+
+    test "is not shown while the menu is open", %{conn: conn, feed: feed} do
+      {:ok, view, _html} = live(conn, ~p"/?modes=ferry")
+
+      report_view(view, [feed.id], @london)
+      assert has_element?(view, "#nothing-shown")
+
+      view |> element("#map-menu-button") |> render_click()
+      refute has_element?(view, "#nothing-shown")
+    end
+  end
+
+  describe "naming rail" do
+    @describetag :capture_log
+
+    alias Transitmaps.Gtfs.Importer
+    alias Transitmaps.GtfsFixture
+
+    setup do
+      GtfsFixture.write!("tmp/fixtures/tiny-gtfs.zip")
+      on_exit(fn -> File.rm("tmp/fixtures/tiny-gtfs.zip") end)
+      :ok
+    end
+
+    test "is National Rail while the middle of the map is in Britain", %{conn: conn} do
+      {:ok, national} = Importer.import_feed("gb-rail", "tmp/fixtures/tiny-gtfs.zip")
+
+      {:ok, other} =
+        Importer.import_feed("other-rail", "tmp/fixtures/tiny-gtfs.zip",
+          feed: %{label: "Other Rail"}
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      view |> element("#map-menu-button") |> render_click()
+
+      report_view(view, [national.id, other.id], [[-0.3, 51.42], [0.1, 51.62]])
+      assert has_element?(view, "#layer-toggle-rail", "National Rail")
+
+      # Britain is still at the edge of the map, France in the middle of it.
+      report_view(view, [national.id, other.id], [[0.0, 47.0], [5.0, 51.5]])
+      assert has_element?(view, "#layer-toggle-rail", "Regional rail")
+    end
+  end
+
+  test "the skip link is a button-like link that focuses the map", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "a.ui-skip-link[href='#'][phx-click]")
+  end
+
+  test "a shared link describes the map and shows a picture of it", %{conn: conn} do
+    html = conn |> get(~p"/") |> html_response(200)
+    document = LazyHTML.from_document(html)
+
+    meta = fn selector ->
+      document |> LazyHTML.query(selector) |> LazyHTML.attribute("content")
+    end
+
+    assert meta.("meta[name='description']") == [
+             "See every train, metro, tram and ferry line on one map, with live departures for its stations."
+           ]
+
+    assert meta.("meta[property='og:type']") == ["website"]
+    assert meta.("meta[property='og:site_name']") == ["Transit Maps"]
+    assert meta.("meta[property='og:title']") == ["Transit Maps"]
+    assert meta.("meta[property='og:url']") == [TransitmapsWeb.Endpoint.url() <> "/"]
+
+    assert meta.("meta[property='og:image']") == [
+             TransitmapsWeb.Endpoint.url() <> "/images/share.jpg"
+           ]
+
+    assert meta.("meta[property='og:image:width']") == ["1200"]
+    assert meta.("meta[property='og:image:height']") == ["630"]
+    assert meta.("meta[property='og:image:type']") == ["image/jpeg"]
+    assert meta.("meta[property='og:image:alt']") == ["London's railway lines on Transit Maps"]
+    assert meta.("meta[name='twitter:card']") == ["summary_large_image"]
+  end
+
+  test "a shared link to a station opens that station", %{conn: conn} do
+    query = "station=51.52000,-0.10000,Anywhere&modes=metro"
+
+    assert conn
+           |> get("/?" <> query)
+           |> html_response(200)
+           |> LazyHTML.from_document()
+           |> LazyHTML.query("meta[property='og:url']")
+           |> LazyHTML.attribute("content") == [TransitmapsWeb.Endpoint.url() <> "/?" <> query]
+  end
+
+  defp section_ids(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#map-menu > section")
+    |> LazyHTML.attribute("id")
   end
 end

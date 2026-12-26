@@ -136,9 +136,16 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   # Where a line named by the address is, when the map doesn't have it in view.
+  # One that is switched off, or whose agency is hidden, isn't drawn anywhere.
   def handle_event("line-bounds", line, socket) do
+    %{enabled: enabled, hidden: hidden} = socket.assigns
     found = find_line(line["category"], line["name"], line)
-    {:reply, %{bounds: found && Lines.bounds(found)}, socket}
+
+    drawn? =
+      found != nil and MapSet.member?(enabled, found.category) and
+        not MapSet.member?(hidden, found.feed_id)
+
+    {:reply, %{bounds: if(drawn?, do: Lines.bounds(found))}, socket}
   end
 
   def handle_event("toggle", %{"cat" => cat}, socket) when is_binary(cat) do

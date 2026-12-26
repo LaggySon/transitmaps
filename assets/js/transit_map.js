@@ -384,6 +384,8 @@ const TransitMap = {
     this.current = null
     // Whether the map was opened on a view of its own.
     this.loadedWithHash = location.hash.includes("map=")
+    // How often the visitor has chosen a view (see forgetView).
+    this.viewChoices = 0
     this.filterQuery = this.filtersIn(location.search)
 
     try {
@@ -457,6 +459,7 @@ const TransitMap = {
 
     this.handleEvent("categories-changed", ({enabled}) => {
       this.enabled = new Set(enabled)
+      this.dropHiddenLine()
       if (this.styleReady) this.syncLayers()
     })
     this.handleEvent("details-changed", ({enabled}) => {
@@ -476,7 +479,9 @@ const TransitMap = {
     })
     this.handleEvent("agencies-hidden", ({hidden}) => {
       this.hidden = new Set(hidden)
-      this.render()
+      this.dropHiddenLine()
+      // Not only drawn again: what an agency had loaded goes when it is hidden.
+      if (this.styleReady) this.syncLayers()
     })
     // What the map shows, kept in the query string so a refresh or a shared
     // link keeps it. Replaced rather than pushed: a toggle is not a page to go
@@ -762,7 +767,8 @@ const TransitMap = {
       padding = {top, right: 24, bottom: covered ? covered + 24 : 72, left: 24}
     } else {
       const column = menu || ((opening || panel) && document.querySelector("#map-menu-root")?.getBoundingClientRect())
-      const left = column ? Math.round(column.right - frame.left) + 24 : 32
+      // Room for half a name beside the panel, under a stop at its edge.
+      const left = column ? Math.round(column.right - frame.left) + 56 : 32
       padding = {top: 56, right: 64, bottom: 32, left}
     }
 
@@ -817,11 +823,22 @@ const TransitMap = {
     if (view) this.map.jumpTo(view)
   },
 
+  // The visitor has chosen a view: it is not left for the one before, nor for
+  // something that was still loading.
   forgetView() {
     this.keptView = null
+    this.viewChoices++
   },
 
   destroyed() {
+    // What is still loading has nothing left to open or to draw on.
+    this.panelRequest = (this.panelRequest || 0) + 1
+    this.serviceRequest = (this.serviceRequest || 0) + 1
+    this.dataLoadBatch++
+    this.styleReady = false
+    clearTimeout(this.loadingTimer)
+    clearTimeout(this.renderTimer)
+    this.linePanel?.stop()
     window.removeEventListener("keydown", this.escapeHandler)
     window.removeEventListener("popstate", this.popstateHandler)
     this.el.removeEventListener("map:zoom-in", this.zoomInHandler)
@@ -1329,7 +1346,7 @@ const TransitMap = {
     const pending = this.pendingLine
     if (!pending || this.map.isMoving() || this.dataLoading) return
 
-    const {category, agency, name, color, options, fromAddress} = pending
+    const {category, agency, name, color, options, fromAddress, choices} = pending
     const same = (properties, key, value) => (properties[key] ?? "") === (value ?? "")
     const all = this.activeFeeds()
       .flatMap((id) => this.lines(id, category))
@@ -1346,7 +1363,9 @@ const TransitMap = {
         const request = this.panelRequest
         this.pushEvent("line-bounds", {category, agency, name, color}, ({bounds}) => {
           // Gone back, or something else opened, while it was looked for.
-          if (bounds && request === this.panelRequest) this.showLine({category, agency, name, color, bounds})
+          if (request !== this.panelRequest) return
+          if (bounds && choices === this.viewChoices) this.showLine({category, agency, name, color, bounds})
+          else this.writeAddress("replace")
         })
       } else {
         this.current = null
@@ -1369,7 +1388,9 @@ const TransitMap = {
       })
     })
 
-    if (nearest) this.openLinePanel(nearest.lngLat, nearest.properties, category, options)
+    // A view chosen while the line was loading is left alone.
+    const fit = choices === this.viewChoices ? options.fit : "never"
+    if (nearest) this.openLinePanel(nearest.lngLat, nearest.properties, category, {...options, fit})
   },
 
   // A station can be opened while some of its agencies are still loading.
@@ -1581,8 +1602,8 @@ const TransitMap = {
   // (New York's Q is drawn as the yellow "N Q R W"), so a route picked there
   // is matched by name and colour, else by its operator's line of that
   // colour, else by name alone. Returns whether anything matched.
-  focusRoute({category, agency, name, color}) {
-    return this.focusFirstMatch(category, [{agency, name, color}, {agency, color}, {agency, name}])
+  focusRoute({category, agency, name, color}, fit = "always") {
+    return this.focusFirstMatch(category, [{agency, name, color}, {agency, color}, {agency, name}], fit)
   },
 
   focusFirstMatch(category, candidates, fit = "always") {
@@ -1591,11 +1612,30 @@ const TransitMap = {
       .find((focus) => this.featuresMatching(focus).length > 0)
 
     if (!match) return false
+    const features = this.featuresMatching(match)
     this.serviceRequest = (this.serviceRequest || 0) + 1
-    this.focus = match
+    this.focus = {...match, feed: features[0].properties.feed}
     this.applyFocus()
-    this.fitFeatures(this.featuresMatching(match), fit)
+    this.fitFeatures(features, fit)
     return true
+  },
+
+  // A line switched off, or whose agency is hidden, is gone from the map: its
+  // details close, and a station that had picked it out lets go of it.
+  dropHiddenLine() {
+    const line = this.focus?.fields && this.focus
+    if (!line || (this.enabled.has(line.category) && !this.hidden.has(line.feed))) return
+
+    if (this.current?.kind === "line") {
+      this.closePanel()
+      this.forgetView()
+      this.writeAddress("replace")
+    } else if (!line.stops) {
+      this.clearFocus()
+      this.panelElement()
+        ?.querySelectorAll("[data-focus-route]")
+        .forEach((badge) => badge.setAttribute("aria-pressed", "false"))
+    }
   },
 
   // A service's whole run, opened from a station's departures, picks out
@@ -1603,6 +1643,7 @@ const TransitMap = {
   // no track was found, its line stands in.
   async focusService({service, line = {}}, {fit = "always"} = {}) {
     const request = (this.serviceRequest = (this.serviceRequest || 0) + 1)
+    const choices = this.viewChoices
     let path = {}
 
     try {
@@ -1615,13 +1656,15 @@ const TransitMap = {
 
     // The run was closed, or another opened, while its track loaded.
     if (request !== this.serviceRequest) return
+    // A view chosen meanwhile is left alone.
+    if (choices !== this.viewChoices) fit = "never"
 
     const features = path.features || []
     const stops = path.stops || []
 
     if (features.length === 0 && line.category) {
       const route = {category: line.category, agency: line.agency, name: line.name, color: line.color}
-      if (this.focusRoute(route)) {
+      if (this.focusRoute(route, fit)) {
         // The line stands in for the track; the run's stations are still marked.
         this.focus = {...this.focus, stops}
         this.applyFocus()
@@ -1637,9 +1680,10 @@ const TransitMap = {
   },
 
   // Fits the view to lines and points alike, keeping the view it had. With
-  // `fit` "if-outside", a view they already pass through is left alone.
+  // `fit` "if-outside", a view they already pass through is left alone, and
+  // with "never" any view is.
   fitFeatures(features, fit = "always") {
-    if (fit === "if-outside" && this.inView(features)) return
+    if (fit === "never" || (fit === "if-outside" && this.inView(features))) return
 
     const bounds = new maplibregl.LngLatBounds()
     const extend = (coordinates) =>
@@ -2207,6 +2251,7 @@ const TransitMap = {
       this.forgetView()
       this.centerOn([lng, lat], Math.max(this.map.getZoom(), 15))
     }
+    const choices = this.viewChoices
 
     const {feature, failed} = await this.findStation(wanted)
     // Closed, or something else opened, while it was looked for.
@@ -2232,13 +2277,18 @@ const TransitMap = {
 
     const [x, y] = feature.geometry.coordinates
     this.openStationPanel({lng: x, lat: y}, feature.properties, {history: "replace", tab, train, focus: false})
-    if (!move) this.showInView({lng: x, lat: y})
+    // A view chosen meanwhile is left alone. Otherwise a page opened without a
+    // view of its own goes to the station, and the rest see to it that its
+    // marker shows: an interchange's can stand well away from the point that
+    // was looked for.
+    if (choices !== this.viewChoices) return
+    if (!move && !this.loadedWithHash && !this.popped) this.centerOn([x, y], 15)
+    else this.showInView({lng: x, lat: y})
   },
 
   // Moves the map to a point only where it can't be seen.
   showInView(lngLat) {
-    if (!this.loadedWithHash && !this.popped) this.centerOn([lngLat.lng, lngLat.lat], 15)
-    else if (this.map.getBounds().contains(lngLat)) this.revealPoint(lngLat)
+    if (this.map.getBounds().contains(lngLat)) this.revealPoint(lngLat)
     else this.centerOn([lngLat.lng, lngLat.lat], Math.max(this.map.getZoom(), 15))
   },
 
@@ -2278,7 +2328,7 @@ const TransitMap = {
       line: {category: line.category, agency: line.agency ?? "", name: line.name ?? "", color: line.color ?? ""},
     }
     this.writeAddress("push")
-    this.pendingLine = {...line, options: {history: "replace"}}
+    this.pendingLine = {...line, choices: this.viewChoices, options: {history: "replace"}}
     this.keepView()
     this.map.fitBounds(bounds, {padding: this.mapPadding({opening: true}), duration: 0})
   },
@@ -2722,7 +2772,7 @@ const TransitMap = {
     this.closePanel()
     // A page opened without a view of its own goes to the line.
     const fit = this.loadedWithHash || this.popped ? "if-outside" : "always"
-    this.pendingLine = {...line, fromAddress: true, options: {history: "replace", fit, focus}}
+    this.pendingLine = {...line, fromAddress: true, choices: this.viewChoices, options: {history: "replace", fit, focus}}
     // Opens it from what is loaded, or once the view is known not to have it.
     if (this.styleReady) this.syncLayers()
   },

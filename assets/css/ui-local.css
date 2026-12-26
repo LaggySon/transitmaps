@@ -1041,12 +1041,19 @@ body.playwright-visuals .tm-zoom-readout {
   gap: var(--space-3);
 }
 
-/* The lines that run through one spot, to choose among. */
+/* The lines that run through one spot, to choose among. Where there are dozens,
+   as under a finger on a whole city, they scroll by themselves and leave the
+   line's stops their room; a row cut short says so. The padding keeps a focus
+   outline from being cut off with it. */
 .tm-detail-chips {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3);
-  padding-top: var(--space-2);
+  max-height: 7rem;
+  margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3));
+  padding: var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .tm-detail-chips .ui-chip {

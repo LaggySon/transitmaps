@@ -25,25 +25,22 @@ defmodule TransitmapsWeb.MapLive do
   ]
 
   # Points of interest come from the basemap's own `poi` vector layer, so a
-  # group only needs an identity here: the sidebar renders the label and swatch
-  # and the map hook paints a matching pin. Which OSM classes belong to a group
-  # is a rendering concern and lives in `assets/js/map_places.js`.
-  #
-  # The colours are deliberately deeper and greyer than the transit palette in
-  # `RouteTypes.default_color/1` — places should read as basemap detail and
-  # never compete with a line colour.
+  # group only needs an identity here: the sidebar renders the label and the map
+  # hook paints a pin for it. Which OSM classes belong to a group is a rendering
+  # concern and lives in `assets/js/map_places.js`. Every pin is drawn in one
+  # colour, since the glyph already says what a place is.
   @place_groups [
-    {"food", "Food & drink", "#C2571A"},
-    {"shopping", "Shopping", "#9C4A93"},
-    {"culture", "Culture", "#2F6F9F"},
-    {"outdoors", "Outdoors", "#3F7D4E"},
-    {"essentials", "Essentials", "#6B6B72"}
+    {"food", "Food & drink"},
+    {"shopping", "Shopping"},
+    {"culture", "Culture"},
+    {"outdoors", "Outdoors"},
+    {"essentials", "Essentials"}
   ]
 
   @default_enabled ~w(metro tram rail intercity ferry)
-  @default_details ~w(labels stops)
-  @details ~w(labels stops)
-  @place_ids for {id, _label, _color} <- @place_groups, do: id
+  @default_details ~w(labels lines stops)
+  @details ~w(labels lines stops)
+  @place_ids for {id, _label} <- @place_groups, do: id
   @mode_ids for {_group, _label, modes} <- @mode_groups,
                 {id, _label, _description} <- modes,
                 do: id
@@ -198,7 +195,7 @@ defmodule TransitmapsWeb.MapLive do
     end
   end
 
-  # The map flies to the station and opens its details once its stops land.
+  # The map jumps to the station and opens its details once its stops land.
   def handle_event("show-station", %{"index" => index}, socket) do
     case Integer.parse(index) do
       {index, ""} when index >= 0 ->
@@ -461,10 +458,10 @@ defmodule TransitmapsWeb.MapLive do
   # class so approved screenshots record the zoom they were taken at.
   defp zoom_readout?, do: @visual_testing
 
-  # The hook paints each pin in its group's colour, so the catalogue travels to
-  # the client rather than the palette being restated in JavaScript.
+  # The hook names each group in the place popup and paints its pin, so the
+  # catalogue travels to the client rather than being restated in JavaScript.
   defp place_catalog do
-    for {id, label, color} <- @place_groups, do: %{id: id, label: label, color: color}
+    for {id, label} <- @place_groups, do: %{id: id, label: label}
   end
 
   defp group_categories(group, counts) do
@@ -801,7 +798,13 @@ defmodule TransitmapsWeb.MapLive do
             <section id="details-menu" class="tm-menu-section" aria-labelledby="details-menu-title">
               <h2 id="details-menu-title" class="ui-panel-title">Map details</h2>
               <ul class="tm-list">
-                <li :for={{detail, label} <- [{"labels", "Station names"}, {"stops", "Stop markers"}]}>
+                <li :for={
+                  {detail, label} <- [
+                    {"labels", "Station names"},
+                    {"lines", "Line names"},
+                    {"stops", "Stop markers"}
+                  ]
+                }>
                   <.toggle
                     id={"map-detail-#{detail}"}
                     on={MapSet.member?(@details, detail)}
@@ -826,15 +829,13 @@ defmodule TransitmapsWeb.MapLive do
                 </button>
               </h2>
               <ul class="tm-list">
-                <li :for={{place, label, color} <- place_groups()}>
+                <li :for={{place, label} <- place_groups()}>
                   <.toggle
                     id={"place-toggle-#{place}"}
                     on={MapSet.member?(@places, place)}
                     phx-click="toggle-place"
                     phx-value-place={place}
                     label={label}
-                    swatch={color}
-                    mark="dot"
                   />
                 </li>
               </ul>
@@ -948,7 +949,6 @@ defmodule TransitmapsWeb.MapLive do
   attr :on, :boolean, required: true
   attr :label, :string, required: true
   attr :swatch, :string, default: nil, doc: "a colour from the data, shown as a legend mark"
-  attr :mark, :string, values: ~w(line dot), default: "line"
   attr :count, :integer, default: nil
   attr :rest, :global, include: ~w(disabled title)
 
@@ -966,7 +966,7 @@ defmodule TransitmapsWeb.MapLive do
       <span class="tm-check" aria-hidden="true"></span>
       <span
         :if={@swatch}
-        class={"tm-swatch-#{@mark}"}
+        class="tm-swatch-line"
         style={"--swatch: #{@swatch}"}
         aria-hidden="true"
       >

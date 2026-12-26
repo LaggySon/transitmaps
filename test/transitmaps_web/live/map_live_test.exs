@@ -157,6 +157,19 @@ defmodule TransitmapsWeb.MapLiveTest do
     assert has_element?(view, "#map-detail-labels[aria-checked='false']")
   end
 
+  test "line names have their own map detail, separate from station names", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, ~s{#transit-map[data-details='["labels","lines","stops"]']})
+
+    view |> element("#map-menu-button") |> render_click()
+    assert has_element?(view, "#map-detail-lines[aria-checked='true']")
+
+    view |> element("#map-detail-lines") |> render_click()
+    assert has_element?(view, "#map-detail-lines[aria-checked='false']")
+    assert has_element?(view, "#map-detail-labels[aria-checked='true']")
+  end
+
   test "toggles a place category and pushes it to the map", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
@@ -196,7 +209,7 @@ defmodule TransitmapsWeb.MapLiveTest do
     view |> element("#map-detail-labels") |> render_click()
 
     assert_push_event(view, "url-state", %{
-      query: "modes=bus,ferry,intercity,metro,rail,tram&details=stops"
+      query: "modes=bus,ferry,intercity,metro,rail,tram&details=lines,stops"
     })
   end
 

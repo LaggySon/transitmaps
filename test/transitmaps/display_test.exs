@@ -290,8 +290,8 @@ defmodule Transitmaps.DisplayTest do
       index = Identity.line_index(routes)
 
       find = fn category, agency, name, color ->
-        key = %{category: category, agency: agency, name: name, color: color}
-        index[Identity.line_index_key(key)]
+        entry = %{category: category, agency: agency, name: name, color: color}
+        Identity.drawn_line(index, entry)
       end
 
       assert find.("rail", "Great Western Railway", "GW1", "#111111") == %{
@@ -304,11 +304,33 @@ defmodule Transitmaps.DisplayTest do
       assert %{name: "N Q"} = find.("metro", "MTA", "Q", "#FCCC0A")
       assert %{color: "#445566"} = find.("tram", "Acme", "1", "#445566")
 
+      # A route without a path is still its brand-coloured operator's.
+      assert %{name: "Great Western Railway"} =
+               find.("rail", "Great Western Railway", "GW9", "#111111")
+
+      assert find.("metro", "MTA", "A", "#0039A6") == nil
+
       drawn =
         for line <- Identity.lines(routes),
             do: Map.take(line, [:category, :agency, :name, :color])
 
       assert Enum.all?(Map.values(index), &(&1 in drawn))
+    end
+
+    test "tells lines filed under one code apart by their long names" do
+      routes = [
+        route("e", "Transit", @track, short_name: "EXP", long_name: "Eastern Line"),
+        route("w", "Transit", @track, short_name: "EXP", long_name: "Western Line")
+      ]
+
+      index = Identity.line_index(routes)
+
+      assert [%{name: "Eastern Line"}, %{name: "Western Line"}] =
+               Enum.map(routes, &Identity.drawn_line(index, Identity.station_entry(&1)))
+
+      # A station stored with only the code could mean either.
+      entry = %{Identity.station_entry(hd(routes)) | name: "EXP"}
+      assert Identity.drawn_line(index, entry) == nil
     end
   end
 

@@ -21,7 +21,13 @@ defmodule Transitmaps.StationNames do
     "str" => "st",
     "strasse" => "st",
     "saint" => "st",
+    "sainte" => "st",
+    "ste" => "st",
     "sankt" => "st",
+    "san" => "s",
+    "santa" => "s",
+    "santo" => "s",
+    "sao" => "s",
     "avenue" => "av",
     "ave" => "av",
     "square" => "sq",
@@ -45,7 +51,14 @@ defmodule Transitmaps.StationNames do
     "centralstation" => "central",
     "centraal" => "central",
     "centrale" => "central",
-    "hauptbahnhof" => "hbf"
+    "hauptbahnhof" => "hbf",
+    "nordbahnhof" => "nord",
+    "ostbahnhof" => "ost",
+    "sudbahnhof" => "sud",
+    "westbahnhof" => "west",
+    "hlavni" => "hl",
+    "nadrazi" => "n",
+    "nad" => "n"
   }
 
   # The reverse of `@aliases`: each form's spellings, itself among them.
@@ -61,24 +74,27 @@ defmodule Transitmaps.StationNames do
     gleis quai voie bay stand entrance exit northbound southbound eastbound westbound nb sb
     eb wb inbound outbound the de du des da do di del della la le les el and und et y of at
     stasjon skysstasjon bussterminal jarnvagsstation resecentrum staziun amtrak sta
-    arrival arrivals departure departures
+    arrival arrivals departure departures zast zastavka
   ))
 
   # Which part of a station a stop is, not which station: NJ Transit's
-  # "Hoboken Terminal Light Rail Station" and "Secaucus Lower Level".
+  # "Hoboken Terminal Light Rail Station" and "Secaucus Lower Level", and a
+  # German stop's "Gleis 2".
   @part ~r/\b(light rail|(upper|lower) level)\b/u
+  @platform ~r{[\s,/(-]+(Bereich\s+)?(Gleis|Platform|Voie|Quai|Spår|Spor|Perron|Peron|Binario)\s*\d+[a-z]?(\s*[/+]\s*\d+[a-z]?)?\)?$}iu
 
-  # City names a station's name may start with ("London Waterloo").
-  @cities [
-    "new york",
-    "den haag",
-    "the hague"
-    | ~w(london paris berlin hamburg munchen koln frankfurt amsterdam rotterdam bruxelles
-         brussel brussels antwerpen lyon marseille lille madrid barcelona lisboa milano roma
-         torino napoli zurich geneve basel bern wien praha budapest kobenhavn stockholm
-         goteborg oslo dublin manchester birmingham glasgow edinburgh newcastle boston chicago
-         philadelphia washington toronto montreal)
-  ]
+  # City names a station's name may start with ("London Waterloo"), in the
+  # form `words/1` leaves them.
+  @cities MapSet.new(~w(
+    london paris berlin hamburg munchen koln frankfurt amsterdam rotterdam hagu bruxelles
+    brussel brussels antwerpen lyon marseille lille madrid barcelona lisboa milano roma torino
+    napoli zurich geneve basel bern wien praha budapest kobenhavn stockholm goteborg oslo
+    dublin manchester birmingham glasgow edinburgh newcastle boston chicago philadelphia
+    washington toronto montreal
+  ))
+  @long_cities [~w(new york), ~w(den haag)]
+
+  @digits Enum.map(0..9, &Integer.to_string/1)
 
   @doc """
   A name's words and its words without the city's name, ready to compare
@@ -86,18 +102,20 @@ defmodule Transitmaps.StationNames do
   """
   def key(name) do
     words = words(name)
-    %{words: words, core: core(name, words)}
+    %{words: words, core: without_city(words)}
   end
 
   @doc "The words that tell one station from another, unique and sorted."
   def words(name) when is_binary(name) do
     tokens =
       name
+      |> replace_if(@digits, @platform, "")
       |> Search.fold()
       |> without_brackets()
       |> String.replace(@part, " ")
-      |> String.replace(".", "")
-      |> String.replace(~r/^\s*s\s*\+\s*u\b/u, " ")
+      # "U.S." is one word, "S.Nazzaro" two.
+      |> replace_if(".", ~r/\b(\p{L})\.(?=\p{L}\b)/u, "\\1")
+      |> replace_if("+", ~r/^\s*s\s*\+\s*u\b/u, " ")
       |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
       |> Enum.map(&normalize_word/1)
 
@@ -118,23 +136,16 @@ defmodule Transitmaps.StationNames do
   end
 
   @doc "`words/1` without the name of the city, unless nothing else is left."
-  def core(name), do: core(name, words(name))
+  def core(name), do: name |> words() |> without_city()
 
-  defp core(name, words) when is_binary(name) do
-    text = " " <> String.replace(Search.fold(name), ~r/[^\p{L}\p{N}]+/u, " ") <> " "
+  defp without_city(words) do
+    long = @long_cities |> Enum.filter(&subset?(&1, words)) |> Enum.concat()
 
-    city_words =
-      @cities
-      |> Enum.filter(&String.contains?(text, " #{&1} "))
-      |> Enum.flat_map(&String.split/1)
-
-    case Enum.reject(words, &(&1 in city_words)) do
+    case Enum.reject(words, &(MapSet.member?(@cities, &1) or &1 in long)) do
       [] -> words
       left -> left
     end
   end
-
-  defp core(_name, words), do: words
 
   @doc "Whether two names (or their `key/1`s) are one station's."
   def same?(a, b) do
@@ -163,13 +174,21 @@ defmodule Transitmaps.StationNames do
     ~r/\s+\(London\)$/u,
     ~r/\s+Amtrak(\s+Sta(tion)?)?$/u,
     ~r/\s+Light Rail\s+(Sta(tion)?|Arrival|Departure)$/iu,
-    ~r/\s+(Upper|Lower) Level$/iu
+    ~r/\s+(Upper|Lower) Level$/iu,
+    # Cut off inside a note: "Northumberland Park (Tyne & Wear".
+    ~r/\s+\([^)]*$/u,
+    @platform
   ]
+
+  # Some agencies write the town before each of its stops, and so twice
+  # where the stop is called after it: "Büchen, Büchen", "Elend Elend Gleis
+  # 2". Without the comma or the track it can be a name: "Wagga Wagga".
+  @town_twice ~r/^(.{3,}?)(,\s+\1$|\s+\1(?=\s(.*\s)?Gleis\s*\d))/u
 
   @doc "A name as it is shown."
   def display(name) when is_binary(name) do
     @additions
-    |> Enum.reduce(name, &String.replace(&2, &1, ""))
+    |> Enum.reduce(String.replace(name, @town_twice, "\\1"), &String.replace(&2, &1, ""))
     |> title_case_shouting()
     |> String.trim()
   end
@@ -251,17 +270,29 @@ defmodule Transitmaps.StationNames do
   # A note in brackets ("(Berlin)") says where, not which; a name that is
   # nothing but a note keeps it.
   defp without_brackets(text) do
-    bare = String.replace(text, ~r/\([^)]*\)|\[[^\]]*\]/u, " ")
-    if Regex.match?(~r/[\p{L}\p{N}]/u, bare), do: bare, else: text
+    bare = replace_if(text, ["(", "["], ~r/\([^)]*\)|\[[^\]]*\]/u, " ")
+    if bare == text or Regex.match?(~r/[\p{L}\p{N}]/u, bare), do: bare, else: text
+  end
+
+  # A regular expression costs far more than looking for the character that
+  # most names don't have, and there are tens of thousands of names.
+  defp replace_if(text, sign, pattern, replacement) do
+    if String.contains?(text, sign), do: String.replace(text, pattern, replacement), else: text
   end
 
   # "33rd" is "33", and a German street is one however it is written.
-  defp normalize_word(word) do
-    word =
-      word
-      |> String.replace(~r/^(\d+)(st|nd|rd|th)$/u, "\\1")
-      |> String.replace(~r/^(.{3,})(strasse|str)$/u, "\\1st")
+  defp normalize_word(<<digit, _rest::binary>> = word) when digit in ?0..?9,
+    do: String.replace(word, ~r/^(\d+)(st|nd|rd|th)$/u, "\\1")
 
-    Map.get(@aliases, word, word)
+  defp normalize_word(word) do
+    @aliases
+    |> Map.get(word, word)
+    |> String.replace_suffix("strasse", "st")
+    |> String.replace_suffix("str", "st")
+    |> plain_vowels()
   end
+
+  # "Kitzbuehel" is "Kitzbühel", which folds to "Kitzbuhel".
+  defp plain_vowels(text),
+    do: String.replace(text, ~w(ae oe ue), fn <<vowel, _e>> -> <<vowel>> end)
 end

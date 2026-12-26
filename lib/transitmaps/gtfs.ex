@@ -459,26 +459,24 @@ defmodule Transitmaps.Gtfs do
   defp put_departure_ids(properties, ids), do: Map.put(properties, :ids, ids)
 
   # A station's route, listed as the line the map draws it in (the same
-  # name, agency, category and colour), so picking it there finds it.
+  # name, agency, category and colour), so picking it there finds it. A route
+  # that isn't drawn keeps its own name, with the operator's brand colour, and
+  # says that there is nothing to pick.
   # Stored line entries may be atom- or string-keyed (structs vs jsonb).
   defp present_line(line, line_index) do
     entry = Map.new([:name, :agency, :category, :color], &{&1, line_value(line, &1)})
 
-    drawn =
-      Map.get_lazy(line_index, Identity.line_index_key(entry), fn -> undrawn_line(entry) end)
+    listed =
+      Identity.drawn_line(line_index, entry) ||
+        %{
+          entry
+          | color: Identity.brand_color(entry.agency, entry.category) || entry.color
+        }
+        |> Map.put(:drawn, false)
 
     # `key` says which line this is, so the map can recount an interchange
     # after merging stations from several agencies.
-    Map.put(drawn, :key, drawn_key(drawn))
-  end
-
-  # A route without a path isn't drawn. A brand-coloured operator's is still
-  # part of the operator's one line; any other keeps its own name.
-  defp undrawn_line(entry) do
-    case Identity.brand_color(entry.agency, entry.category) do
-      nil -> entry
-      color -> %{entry | name: entry.agency, color: color}
-    end
+    Map.put(listed, :key, drawn_key(listed))
   end
 
   # An operator's brand-coloured network is one line in each mode.

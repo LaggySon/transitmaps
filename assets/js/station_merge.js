@@ -13,12 +13,34 @@ const KM_PER_LAT = 110.57
 export const kmScale = (lat) => [111.32 * Math.cos((lat * Math.PI) / 180), KM_PER_LAT]
 export const lineKey = (line) => line.key || `${line.name}|${line.agency}`
 
-// The stops under a station marker that have departures to show
-// (/api/departures). MapLibre hands a drawn feature's arrays back as JSON.
-export const departureIds = (props) => {
-  const ids = typeof props.ids === "string" ? JSON.parse(props.ids) : props.ids
-  return Array.isArray(ids) ? ids.filter(Number.isInteger) : []
+// National Rail lists an operator as one line, and some of those are another
+// agency's line (the Elizabeth line, TfL's Weaver). Such a line is listed
+// once, as the agency that has more than that one line lists it, unless only
+// the other has it drawn.
+const mergedLines = (lines) => {
+  const service = (line) => `${line.name}|${line.category}`
+  const isOperator = (line) => line.agency === line.name
+  const operators = new Set(lines.filter(isOperator).map(service))
+  const rank = (line) => (line.drawn === false ? 2 : 0) + (isOperator(line) ? 1 : 0)
+
+  const listed = new Map()
+  lines.forEach((line) => {
+    const key = operators.has(service(line)) ? service(line) : lineKey(line)
+    if (!listed.has(key) || rank(line) < rank(listed.get(key))) listed.set(key, line)
+  })
+  return [...listed.values()]
 }
+
+// A list among a station's properties. MapLibre hands a drawn feature's
+// arrays back as JSON.
+export const listOf = (value) => {
+  const list = typeof value === "string" ? JSON.parse(value) : value
+  return Array.isArray(list) ? list : []
+}
+
+// The stops under a station marker that have departures to show
+// (/api/departures).
+export const departureIds = (props) => listOf(props.ids).filter(Number.isInteger)
 
 // One stop as the merge sees it. A feature without name words (a fixture, a
 // response cached before they were served) has its whole name as its one
@@ -150,7 +172,7 @@ const label = (stations) => {
 // and mode, sat at their middle. A bus stop never names a station.
 const combineStops = (nodes) => {
   const features = nodes.map((node) => node.feature)
-  const lines = [...new Map(features.flatMap((f) => f.properties.lines || []).map((l) => [lineKey(l), l])).values()]
+  const lines = mergedLines(features.flatMap((feature) => feature.properties.lines || []))
   const stations = nodes.filter((node) => node.station)
   const busiest = [...nodes].sort((a, b) => lineCount(b) - lineCount(a) || nameOf(b).length - nameOf(a).length)[0]
   const best = stations.length ? [...stations].sort(plainer)[0] : busiest
@@ -223,11 +245,11 @@ const plainName = (name) =>
     .trim()
 
 // The marker a visitor asked for, as `{feature, named}`: the nearest one of
-// that name within half a kilometre of `{lng, lat}` (`named`), else the
-// nearest within 250 m. Stations come before other stops.
-export const pickStation = (features, {lng, lat, name, title}) => {
+// that name (or any of `names`) within half a kilometre of `{lng, lat}`
+// (`named`), else the nearest within 250 m. Stations come before other stops.
+export const pickStation = (features, {lng, lat, name, title, names = []}) => {
   const [kx, ky] = kmScale(lat)
-  const wanted = new Set([name, title].map(plainName).filter(Boolean))
+  const wanted = new Set([name, title, ...names].map(plainName).filter(Boolean))
   const near = features
     .map((feature) => {
       const [x, y] = feature.geometry.coordinates

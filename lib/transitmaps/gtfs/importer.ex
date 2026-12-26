@@ -20,6 +20,7 @@ defmodule Transitmaps.Gtfs.Importer do
 
   require Logger
 
+  alias Transitmaps.Display.Identity
   alias Transitmaps.Geometry
   alias Transitmaps.Gtfs.{Csv, RouteTypes, Timetable}
   alias Transitmaps.Repo
@@ -1059,15 +1060,9 @@ defmodule Transitmaps.Gtfs.Importer do
       station.route_ids
       |> Enum.map(&routes_by_id[&1])
       |> Enum.reject(&is_nil/1)
-      |> Enum.map(fn route ->
-        %{
-          name: route.short_name || route.long_name || route.route_id,
-          color: route.color || RouteTypes.default_color(route.category),
-          category: route.category,
-          agency: route.agency_name
-        }
-      end)
-      |> Enum.uniq_by(&{&1.name, &1.agency})
+      |> Enum.map(&Identity.station_entry/1)
+      # A train and its replacement bus can share all but the category.
+      |> Enum.uniq()
       |> Enum.sort_by(&{&1.category, &1.name})
 
     categories =

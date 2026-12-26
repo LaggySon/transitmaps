@@ -9,10 +9,10 @@ import {
   placeSubtitle,
   renderPlacePin,
 } from "./map_places"
-import {DARK_LINE, fadedLineColor, readPalette, watchColorScheme, withAlpha} from "./map_palette"
+import {DARK_LINE, fadedLineColor, lineNameColor, readPalette, watchColorScheme, withAlpha} from "./map_palette"
 import {NearbyPhotos, nearbyPhotosHtml} from "./nearby_photos"
 import {DepartureBoard} from "./station_departures"
-import {STATION_MERGE_KM, departureIds, kmScale, lineKey, mergeColocatedStops, pickStation} from "./station_merge"
+import {STATION_MERGE_KM, departureIds, kmScale, lineKey, listOf, mergeColocatedStops, pickStation} from "./station_merge"
 
 const TILE_UPSTREAM = "https://tiles.openfreemap.org"
 const tileProxyUrl = (path) => `${location.origin}/tiles${path}`
@@ -27,6 +27,11 @@ const URL_STATE_KEYS = ["modes", "details", "places", "hide"]
 // Where the map opens, unless the URL hash already names a view. The server
 // warms its cache for the agencies here (GeoJsonCache's @opening_view).
 const DEFAULT_VIEW = {center: [-2.0, 53.8], zoom: 5.5}
+
+// The map's credits fold this long after it loads, or at the first touch of
+// the map (CREDITS_FOLD_EVENTS), whichever comes first.
+const CREDITS_FOLD_DELAY = 5000
+const CREDITS_FOLD_EVENTS = ["pointerdown", "wheel", "keydown", "touchstart"]
 
 // Agencies are loaded for a view padded by this fraction on every side, so
 // lines are already there when a pan brings them on screen.
@@ -71,8 +76,30 @@ const MODE_LABEL = {
   tram: "Tram",
   metro: "Metro",
 }
-// Every mode draws at one flat width, at every zoom. A starting point, not a rule.
-const LINE_WIDTH = 2
+// A line's width in pixels at each zoom, interpolated linearly between these
+// stops: lines thicken as the view comes in, so they keep their weight at
+// street level.
+const LINE_WIDTHS = [
+  [5, 1.25],
+  [8, 1.75],
+  [11, 2.5],
+  [13, 3.5],
+  [15, 5],
+  [17, 7],
+]
+// Rail modes draw at the widths above; the road and water modes draw thinner,
+// so a bus route does not weigh as much as a metro line.
+const LINE_SCALE = {ferry: 0.7, bus: 0.5, coach: 0.5}
+// A width expression for a line, from the stops above: each one scaled and
+// offset by `scale` and `offset` (in pixels), and never under a pixel. MapLibre
+// takes `zoom` only as the input of a top-level interpolate, so each width is
+// built as its own interpolate.
+const lineWidth = (scale = 1, offset = 0) => [
+  "interpolate",
+  ["linear"],
+  ["zoom"],
+  ...LINE_WIDTHS.flatMap(([zoom, width]) => [zoom, Math.max(1, width * scale + offset)]),
+]
 
 // Mode brand colours mirror Transitmaps.Gtfs.RouteTypes.default_color/1 so a
 // station's mode headings read the same as the toggles in the layers menu.
@@ -136,7 +163,18 @@ const stopOpacity = (factor = 1) => [
   factor,
 ]
 
-const STATION_LABEL_FILTER = ["==", ["get", "station"], true]
+// Which mode's layer draws a station's name, so a station served by several
+// modes is named once: the first of these that it is served by and that the
+// visitor has switched on. Bus, coach and ferry come last, for the stations
+// that no rail or tram serves.
+const LABEL_MODE_ORDER = ["metro", "tram", "rail", "intercity", "bus", "coach", "ferry"]
+
+// A mode's own station names: the stations it labels.
+const stationLabelFilter = (cat) => [
+  "all",
+  ["==", ["get", "station"], true],
+  ["==", ["get", "label_mode"], cat],
+]
 
 const layerIds = (cat) => ({
   casing: `${cat}-line-casing`,
@@ -153,7 +191,8 @@ const FOCUS_SOURCE_ID = "focus-line"
 const FOCUS_HALO_ID = "focus-line-halo"
 const FOCUS_CASING_ID = "focus-line-casing"
 const FOCUS_LINE_ID = "focus-line"
-const FOCUS_WIDTH = LINE_WIDTH + 3
+// How much wider than a rail line the focused one is, at every zoom.
+const FOCUS_EXTRA_WIDTH = 2.5
 const FOCUS_RING = 1.5
 const FOCUS_HALO = 1.5
 // A service's run also marks the stations it calls at, at every zoom (the
@@ -312,6 +351,9 @@ const desiredLayerOrder = () =>
     [FOCUS_STOP_LABELS_ID]
   )
 
+// The basemap's neighbourhood, town and village names.
+const AREA_LABEL_LAYERS = ["label_other", "label_village", "label_town"]
+
 const TransitMap = {
   mounted() {
     // Categories whose sources and layers exist on the map.
@@ -327,7 +369,7 @@ const TransitMap = {
     this.dataLoadBatch = 0
     this.dataLoading = false
     this.enabled = new Set(this.parseData("enabled", []))
-    this.details = new Set(this.parseData("details", ["labels", "stops"]))
+    this.details = new Set(this.parseData("details", ["labels", "lines", "stops"]))
     this.places = new Set(this.parseData("places", []))
     this.placeCatalog = this.parseData("placeCatalog", [])
     this.palette = readPalette()
@@ -356,23 +398,33 @@ const TransitMap = {
       return
     }
 
-    this.map.on("error", (event) => console.error("MapLibre error:", event.error))
+    this.map.on("error", (event) => {
+      console.error("MapLibre error:", event.error)
+      if (!this.styleReady) this.showBasemapError()
+    })
     // Layers can be added once the style has loaded. isStyleLoaded() is no
     // guide to that: it stays false while any basemap tile is still loading,
     // and a redraw skipped then would not come back until the map moved.
     this.styleReady = false
     this.map.on("style.load", () => {
       this.styleReady = true
+      this.clearBasemapError()
       this.compactLoading()
       this.updateZoomReadout()
-      this.basemapLabelsId = this.map.getStyle().layers.find((layer) => layer.type === "symbol")?.id
+      const {layers} = this.map.getStyle()
+      this.basemapLayerIds = new Set(layers.map((layer) => layer.id))
+      this.basemapLabelsId = layers.find((layer) => layer.type === "symbol")?.id
       this.applyBasemap()
       // Places are added before any transit layer exists, which leaves every
       // pin below the lines and stations the map is actually about.
       this.addPlaceLayers()
       this.syncLayers()
     })
-    this.map.on("load", () => this.markMapReady())
+    this.map.on("load", () => {
+      this.markMapReady()
+      // Unless the visitor has touched the map first (see foldCredits).
+      if (!this.creditsFolded) this.creditsTimer = setTimeout(() => this.foldCredits(), CREDITS_FOLD_DELAY)
+    })
     this.map.on("zoom", () => this.updateZoomReadout())
     this.map.on("idle", () => this.announceIdle())
     this.map.on("moveend", () => {
@@ -414,15 +466,15 @@ const TransitMap = {
       const search = params.toString().replaceAll("%2C", ",")
       history.replaceState(history.state, "", `${location.pathname}${search ? `?${search}` : ""}${location.hash}`)
     })
-    // A station picked in the search: fly to it, and open its details once
+    // A station picked in the search: jump to it, and open its details once
     // its stops are drawn (see openPendingStation).
     this.handleEvent("show-station", (station) => this.showStation(station))
     this.handleEvent("fly-to", ({bounds}) => {
-      this.map.fitBounds(bounds, {padding: this.mapPadding(), duration: 900})
+      this.map.fitBounds(bounds, {padding: this.mapPadding(), duration: 0})
     })
 
-    this.zoomInHandler = () => this.map.easeTo({zoom: this.map.getZoom() + 1, duration: 300})
-    this.zoomOutHandler = () => this.map.easeTo({zoom: this.map.getZoom() - 1, duration: 300})
+    this.zoomInHandler = () => this.map.jumpTo({zoom: this.map.getZoom() + 1})
+    this.zoomOutHandler = () => this.map.jumpTo({zoom: this.map.getZoom() - 1})
     this.locateHandler = () => this.locateUser()
     this.setZoomHandler = (event) => {
       const zoom = Number(event.detail?.zoom)
@@ -442,6 +494,9 @@ const TransitMap = {
     this.el.addEventListener("map:zoom-out", this.zoomOutHandler)
     this.el.addEventListener("map:locate", this.locateHandler)
     this.el.addEventListener("map:set-zoom", this.setZoomHandler)
+
+    this.foldCreditsHandler = (event) => this.foldCredits(event.target)
+    CREDITS_FOLD_EVENTS.forEach((type) => this.el.addEventListener(type, this.foldCreditsHandler, {passive: true}))
 
     this.stopWatchingScheme = watchColorScheme(() => this.applyPalette())
 
@@ -478,6 +533,45 @@ const TransitMap = {
     this.el.dataset.mapReady = "true"
     if (!this.dataLoading) this.hideLoading()
     this.updateZoomReadout()
+  },
+
+  // A basemap that will not load would leave "Loading map…" up for ever, so
+  // the failure is named over the map instead, with a way to try again.
+  showBasemapError() {
+    this.basemapFailed = true
+    this.hideLoading()
+    this.showMapNotice("The map failed to load.", () => this.retryBasemap())
+  },
+
+  // The style came in after all: a notice about it would offer to replace a
+  // map that works.
+  clearBasemapError() {
+    if (this.basemapFailed) this.hideMapNotice()
+    this.basemapFailed = false
+  },
+
+  retryBasemap() {
+    if (this.styleReady) return
+    this.showLoading("Loading map…", "Preparing the basemap")
+    this.map.setStyle(BASEMAP_STYLE, {diff: false})
+  },
+
+  // MapLibre leaves the credits open along the bottom, two lines of them on a
+  // phone, until the map is dragged. They fold on their own once the map has
+  // been up for a few seconds, or at the visitor's first touch of it,
+  // whichever comes first, but not while the visitor is on the credits.
+  foldCredits(touched = document.activeElement) {
+    const credits = this.el.querySelector(".maplibregl-ctrl-attrib")
+    if (credits?.contains(touched)) return
+
+    clearTimeout(this.creditsTimer)
+    this.creditsFolded = true
+    CREDITS_FOLD_EVENTS.forEach((type) => this.el.removeEventListener(type, this.foldCreditsHandler))
+    if (!credits?.classList.contains("maplibregl-compact-show")) return
+
+    credits.classList.remove("maplibregl-compact-show")
+    // What a screen reader says of it: MapLibre folds with the class alone.
+    credits.open = false
   },
 
   // The basemap's style is in. Whatever is still loading steps aside to a
@@ -609,6 +703,8 @@ const TransitMap = {
     this.el.removeEventListener("map:zoom-out", this.zoomOutHandler)
     this.el.removeEventListener("map:locate", this.locateHandler)
     this.el.removeEventListener("map:set-zoom", this.setZoomHandler)
+    clearTimeout(this.creditsTimer)
+    CREDITS_FOLD_EVENTS.forEach((type) => this.el.removeEventListener(type, this.foldCreditsHandler))
     if (this.stopWatchingScheme) this.stopWatchingScheme()
     this.departureBoard?.stop()
     this.nearbyPhotos?.stop()
@@ -656,16 +752,21 @@ const TransitMap = {
     }
 
     this.map.getStyle().layers.forEach((layer) => {
+      if (!this.basemapLayerIds.has(layer.id)) return
       const key = layer.id.replaceAll("-", "_")
 
       if (layer.type === "background") {
         this.setPaint(layer.id, "background-color", fills.background)
       } else if (layer.type === "fill" && fills[key]) {
         this.setPaint(layer.id, "fill-color", fills[key])
+        // The style outlines buildings in near-white, which a dark map cannot take.
+        if (key === "building") this.setPaint(layer.id, "fill-outline-color", p.buildingOutline)
       } else if (layer.type === "line" && lines[key]) {
         this.setPaint(layer.id, "line-color", lines[key])
       } else if (layer.type === "symbol") {
-        this.setPaint(layer.id, "text-color", layer.id.includes("water") ? p.waterLabel : p.label)
+        // Neighbourhood names step back once stations appear, so the stations are read first.
+        const area = AREA_LABEL_LAYERS.includes(key) ? ["step", ["zoom"], p.label, 11, p.areaLabel] : null
+        this.setPaint(layer.id, "text-color", area ?? (layer.id.includes("water") ? p.waterLabel : p.label))
         this.setPaint(layer.id, "text-halo-color", withAlpha(p.land, 0.9))
         this.setPaint(layer.id, "text-halo-width", 1.2)
       }
@@ -714,13 +815,14 @@ const TransitMap = {
     this.syncPlaces()
   },
 
-  // One pin image per group, ringed in the current background colour.
+  // One pin image per group, in the pin colour and ringed in the current
+  // background colour.
   placePins() {
     const pixelRatio = window.devicePixelRatio || 1
     const ring = withAlpha(this.palette.background, 0.95)
 
-    this.placeCatalog.forEach(({id, color}) => {
-      const pin = renderPlacePin(color, id, pixelRatio, ring)
+    this.placeCatalog.forEach(({id}) => {
+      const pin = renderPlacePin(this.palette.pin, id, pixelRatio, ring)
       if (this.map.hasImage(placePinId(id))) this.map.updateImage(placePinId(id), pin)
       else this.map.addImage(placePinId(id), pin, {pixelRatio})
     })
@@ -823,7 +925,7 @@ const TransitMap = {
       lngLat,
       `<div class="tm-popup"><div class="tm-popup-header">` +
         `<div class="tm-popup-title">${this.escapeHtml(props.name)}</div>` +
-        `<div class="tm-popup-meta">${this.swatchHtml(group?.color, "dot")}<span>${this.escapeHtml(meta)}</span></div>` +
+        `<div class="tm-popup-meta"><span>${this.escapeHtml(meta)}</span></div>` +
         `</div>${nearbyPhotosHtml(lngLat, this.photoSearchQuery(props.name, lngLat))}</div>`
     )
     this.showNearbyPhotos(lngLat, {radius: 120})
@@ -962,10 +1064,10 @@ const TransitMap = {
   },
 
   // Opens the searched-for station's details once it is drawn: the station
-  // of that name near where the search placed it. Another nearby station
-  // only stands in once nothing more is loading. If the view has finished
-  // loading without either (its agency or mode is switched off), the details
-  // say only its name.
+  // of that name near where the search placed it, with whatever has loaded of
+  // it (updateOpenStation adds the rest). Another nearby station only stands
+  // in once nothing more is loading. If the view has finished loading without
+  // either (its agency or mode is switched off), the details say only its name.
   openPendingStation(settled = false) {
     const pending = this.pendingStation
     if (!pending || this.map.isMoving() || this.map.getZoom() < STOPS_MIN_ZOOM) return
@@ -985,6 +1087,32 @@ const TransitMap = {
           `<p class="tm-popup-empty">No lines to show here. Its agency or mode may be switched off in Filters.</p></div>`
       )
     }
+  },
+
+  // A station can be opened while some of its agencies are still loading.
+  // Once its marker stands for more of them, so do its details, unless the
+  // visitor has moved them, picked a line or opened a departure meanwhile.
+  updateOpenStation() {
+    const open = this.openStation
+    const found = open && pickStation(this.stationFeatures || [], open)
+    if (!found?.named) return
+
+    const props = found.feature.properties
+    const ids = departureIds(props)
+    if (ids.length <= open.ids.length && listOf(props.lines).length <= open.lines) return
+
+    if (this.departureBoard) this.departureBoard.ids = ids
+    if (this.popupPin || this.focus || this.departureBoard?.serviceView) return
+
+    const element = this.popupElement()
+    const tab = element.querySelector("[role='tab'][aria-selected='true']")?.id
+    const focused = element.contains(document.activeElement)
+    const [lng, lat] = found.feature.geometry.coordinates
+    this.openStationPopup({lng, lat}, props)
+
+    const sameTab = tab && this.popupElement().querySelector(`#${tab}`)
+    if (sameTab?.getAttribute("aria-selected") === "false") sameTab.click()
+    if (focused) sameTab?.focus()
   },
 
   // What the view needs: each drawn agency's enabled modes, as lines at the
@@ -1084,7 +1212,8 @@ const TransitMap = {
     const lineKeys = drawn.flatMap(([id, cat]) => this.lineKeys(id, cat, wanted))
     const stopKeys = wanted.filter((key) => key.includes(":stops:") && this.feedData.has(key))
     this.pruneFeedData(new Set([...lineKeys, ...stopKeys]))
-    const renderKey = [...lineKeys, ...stopKeys].join(",")
+    // Which modes are on decides which layer names each station, so it is part of the key.
+    const renderKey = [...lineKeys, ...stopKeys, `on:${MODE_ORDER.filter((cat) => this.enabled.has(cat))}`].join(",")
 
     if (renderKey !== this.renderedKey) {
       this.renderedKey = renderKey
@@ -1116,6 +1245,7 @@ const TransitMap = {
 
     MODE_ORDER.forEach((cat) => (this.enabled.has(cat) ? this.setCategoryVisibility(cat) : this.hideCategory(cat)))
     this.openPendingStation()
+    this.updateOpenStation()
     this.applyFocus()
   },
 
@@ -1197,7 +1327,7 @@ const TransitMap = {
     features.forEach((feature) => extend(feature.geometry.coordinates))
 
     if (!bounds.isEmpty()) {
-      this.map.fitBounds(bounds, {padding: this.mapPadding(), maxZoom: 15, duration: 900})
+      this.map.fitBounds(bounds, {padding: this.mapPadding(), maxZoom: 15, duration: 0})
     }
   },
 
@@ -1239,21 +1369,24 @@ const TransitMap = {
         type: "line",
         source: FOCUS_SOURCE_ID,
         layout: {"line-join": "round", "line-cap": "round"},
-        paint: {"line-color": this.palette.background, "line-width": FOCUS_WIDTH + 2 * (FOCUS_RING + FOCUS_HALO)},
+        paint: {
+          "line-color": this.palette.background,
+          "line-width": lineWidth(1, FOCUS_EXTRA_WIDTH + 2 * (FOCUS_RING + FOCUS_HALO)),
+        },
       })
       this.addLayerInOrder({
         id: FOCUS_CASING_ID,
         type: "line",
         source: FOCUS_SOURCE_ID,
         layout: {"line-join": "round", "line-cap": "round"},
-        paint: {"line-color": this.palette.foreground, "line-width": FOCUS_WIDTH + 2 * FOCUS_RING},
+        paint: {"line-color": this.palette.foreground, "line-width": lineWidth(1, FOCUS_EXTRA_WIDTH + 2 * FOCUS_RING)},
       })
       this.addLayerInOrder({
         id: FOCUS_LINE_ID,
         type: "line",
         source: FOCUS_SOURCE_ID,
         layout: {"line-join": "round", "line-cap": "round"},
-        paint: {"line-color": ["get", "color"], "line-width": FOCUS_WIDTH},
+        paint: {"line-color": ["get", "color"], "line-width": lineWidth(1, FOCUS_EXTRA_WIDTH)},
       })
     }
 
@@ -1420,7 +1553,7 @@ const TransitMap = {
     // A clicked line no station lists (or none loaded yet) fades nothing.
     const fading = this.focus && (this.focus.stops || on.length > 0)
     const factor = !fading ? 1 : ["case", inSlots(covered), 0, inSlots(on), 1, UNFOCUSED_STOP_OPACITY]
-    const labelFilter = !fading ? STATION_LABEL_FILTER : ["all", STATION_LABEL_FILTER, inSlots([])]
+    const labelFilter = (cat) => (!fading ? stationLabelFilter(cat) : ["all", stationLabelFilter(cat), inSlots([])])
 
     this.el.dataset.focusStations = String(on.length)
 
@@ -1428,7 +1561,7 @@ const TransitMap = {
       const ids = layerIds(cat)
       this.setPaint(ids.stops, "circle-opacity", stopOpacity(factor))
       this.setPaint(ids.stops, "circle-stroke-opacity", stopOpacity(factor))
-      if (this.map.getLayer(ids.labels)) this.map.setFilter(ids.labels, labelFilter)
+      if (this.map.getLayer(ids.labels)) this.map.setFilter(ids.labels, labelFilter(cat))
     })
   },
 
@@ -1463,10 +1596,13 @@ const TransitMap = {
     })
 
     const byCategory = new Map()
-    // Each station is numbered, so a focused line can pick out its own.
+    // Each station is numbered, so a focused line can pick out its own, and
+    // told which mode names it.
     mergeColocatedStops([...unique.values()]).forEach((merged, slot) => {
-      const station = {...merged, properties: {...merged.properties, slot}}
-      ;(station.properties.categories || []).forEach((cat) => {
+      const categories = merged.properties.categories || []
+      const labelMode = LABEL_MODE_ORDER.find((cat) => categories.includes(cat) && this.enabled.has(cat)) || null
+      const station = {...merged, properties: {...merged.properties, slot, label_mode: labelMode}}
+      categories.forEach((cat) => {
         if (!byCategory.has(cat)) byCategory.set(cat, [])
         byCategory.get(cat).push(station)
       })
@@ -1486,7 +1622,7 @@ const TransitMap = {
 
     this.setVisibility(ids.casing, visible ? "visible" : "none")
     this.setVisibility(ids.line, visible ? "visible" : "none")
-    this.setVisibility(ids.lineLabels, visible && this.details.has("labels") ? "visible" : "none")
+    this.setVisibility(ids.lineLabels, visible && this.details.has("lines") ? "visible" : "none")
     this.setVisibility(ids.stops, visible && this.details.has("stops") ? "visible" : "none")
     this.setVisibility(ids.labels, visible && this.details.has("labels") ? "visible" : "none")
   },
@@ -1501,6 +1637,7 @@ const TransitMap = {
 
   addCategoryLayers(cat) {
     const ids = layerIds(cat)
+    const scale = LINE_SCALE[cat] ?? 1
 
     // Lines that would fade into the basemap sit on a thin outline: bright
     // ones (yellows) on the light map, dark ones on the dark map.
@@ -1512,12 +1649,12 @@ const TransitMap = {
       layout: {"line-join": "round", "line-cap": "round"},
       paint: {
         "line-color": this.casingColor(),
-        "line-width": LINE_WIDTH + 1.5,
+        "line-width": lineWidth(scale, 2),
       },
     })
 
-    // Every line on its own centreline, one flat colour, one flat width.
-    // Lines sharing track draw on top of one another; nothing separates them.
+    // Every line on its own centreline, in one flat colour. Lines sharing
+    // track draw on top of one another; nothing separates them.
     this.addLayerInOrder({
       id: ids.line,
       type: "line",
@@ -1525,7 +1662,7 @@ const TransitMap = {
       layout: {"line-join": "round", "line-cap": "round"},
       paint: {
         "line-color": ["get", "color"],
-        "line-width": LINE_WIDTH,
+        "line-width": lineWidth(scale),
       },
     })
 
@@ -1538,16 +1675,17 @@ const TransitMap = {
         "symbol-placement": "line",
         "symbol-spacing": 420,
         "text-field": ["get", "name"],
-        "text-font": ["Noto Sans Regular"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 10.5, 9.5, 16, 12.5],
+        "text-font": ["Noto Sans Bold"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 10.5, 10.5, 16, 14],
         "text-letter-spacing": -0.01,
         "text-padding": 4,
         "text-optional": true,
       },
       paint: {
-        "text-color": this.lineLabelColor(),
-        "text-halo-color": withAlpha(this.palette.background, 0.96),
-        "text-halo-width": 1.8,
+        "text-color": lineNameColor(this.palette),
+        // Opaque: the name is read against this, not the line under it.
+        "text-halo-color": this.palette.background,
+        "text-halo-width": 2.2,
         "text-halo-blur": 0.3,
       },
     })
@@ -1561,7 +1699,7 @@ const TransitMap = {
       minzoom: 10.5,
       paint: {
         "circle-color": this.palette.background,
-        "circle-stroke-color": this.palette.muted,
+        "circle-stroke-color": this.palette.foreground,
         // Scaled by how many services meet at the stop, so a six-line
         // interchange reads as a landmark and a single-line halt stays a dot.
         // Below zoom 13 stations sit only a few pixels apart, so the markers
@@ -1595,10 +1733,16 @@ const TransitMap = {
       type: "symbol",
       source: `${cat}-stops`,
       minzoom: 11,
-      filter: STATION_LABEL_FILTER,
+      filter: stationLabelFilter(cat),
       layout: {
         "text-field": ["get", "name"],
-        "text-font": ["Noto Sans Regular"],
+        // Bold where three or more lines meet, so the interchanges stand out.
+        "text-font": [
+          "case",
+          [">=", ["coalesce", ["get", "interchange"], 1], 3],
+          ["literal", ["Noto Sans Bold"]],
+          ["literal", ["Noto Sans Regular"]],
+        ],
         "text-size": byZoomAndInterchange(
           [
             [8, 9.5],
@@ -1607,10 +1751,12 @@ const TransitMap = {
           ],
           1.12
         ),
-        "text-anchor": "top",
-        // Offset with the marker, so a big interchange's name clears its
-        // larger dot instead of sitting on top of it.
-        "text-offset": ["literal", [0, 0.78]],
+        // The name goes on whichever side of its marker has room, pushed out
+        // past the ring by the radial offset: a big interchange's name clears
+        // its larger dot instead of sitting on top of it.
+        "text-variable-anchor": ["top", "bottom", "left", "right"],
+        "text-radial-offset": 0.78,
+        "text-justify": "auto",
         "text-max-width": 12,
         "text-padding": 3,
         "text-optional": true,
@@ -1619,7 +1765,7 @@ const TransitMap = {
         "symbol-sort-key": ["-", 0, ["coalesce", ["get", "interchange"], 1]],
       },
       paint: {
-        "text-color": this.palette.muted,
+        "text-color": this.palette.foreground,
         "text-halo-color": withAlpha(this.palette.background, 0.96),
         "text-halo-width": 1.7,
         "text-halo-blur": 0.35,
@@ -1637,25 +1783,18 @@ const TransitMap = {
     return withAlpha(this.palette.foreground, 0.45)
   },
 
-  // A line's name is written in its colour, unless that colour would vanish
-  // on the dark map; then it is written in the foreground colour.
-  lineLabelColor() {
-    return this.palette.dark ? ["case", DARK_LINE, this.palette.foreground, ["get", "color"]] : ["get", "color"]
-  },
-
   // Repaints a mode's layers from the current palette.
   paintCategory(cat) {
     const ids = layerIds(cat)
-    const halo = withAlpha(this.palette.background, 0.96)
 
     if (this.map.getLayer(ids.casing)) this.map.setFilter(ids.casing, this.casingFilter())
     this.setPaint(ids.casing, "line-color", this.casingColor())
-    this.setPaint(ids.lineLabels, "text-color", this.lineLabelColor())
-    this.setPaint(ids.lineLabels, "text-halo-color", halo)
+    this.setPaint(ids.lineLabels, "text-color", lineNameColor(this.palette))
+    this.setPaint(ids.lineLabels, "text-halo-color", this.palette.background)
     this.setPaint(ids.stops, "circle-color", this.palette.background)
-    this.setPaint(ids.stops, "circle-stroke-color", this.palette.muted)
-    this.setPaint(ids.labels, "text-color", this.palette.muted)
-    this.setPaint(ids.labels, "text-halo-color", halo)
+    this.setPaint(ids.stops, "circle-stroke-color", this.palette.foreground)
+    this.setPaint(ids.labels, "text-color", this.palette.foreground)
+    this.setPaint(ids.labels, "text-halo-color", withAlpha(this.palette.background, 0.96))
   },
 
   // Lines go under the basemap's place names, as on a printed transit map,
@@ -1700,12 +1839,12 @@ const TransitMap = {
     })
   },
 
-  // Flies to a station (one picked in the search, or a stop on a service's
+  // Jumps to a station (one picked in the search, or a stop on a service's
   // run) and opens its details once its stops are drawn.
   showStation({lng, lat, name, title}) {
     this.closePopup()
     this.pendingStation = {lng, lat, name, title}
-    this.map.flyTo({center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15), duration: 900})
+    this.map.jumpTo({center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15)})
   },
 
   // A station's details: its departures, when it has any to show, and its
@@ -1713,6 +1852,14 @@ const TransitMap = {
   openStationPopup(lngLat, props) {
     const ids = departureIds(props)
     this.openPopup(lngLat, this.stationPopupHtml(props, ids.length > 0, lngLat), () => this.clearFocus())
+    this.openStation = {
+      lng: lngLat.lng,
+      lat: lngLat.lat,
+      name: props.name,
+      names: listOf(props.names),
+      ids,
+      lines: listOf(props.lines).length,
+    }
     this.bindRouteBadges()
     this.bindStationTabs()
     // With departures, the photos have a tab of their own and wait for it.
@@ -1762,7 +1909,7 @@ const TransitMap = {
   },
 
   stationPopupHtml(props, withDepartures = false, lngLat = null) {
-    const lines = typeof props.lines === "string" ? JSON.parse(props.lines) : props.lines || []
+    const lines = listOf(props.lines)
     const fallback = this.stationFallbackCategory(props)
     const groups = this.stationModeGroups(lines, fallback)
     const lineTotal = groups.reduce((sum, group) => sum + group.lines.length, 0)
@@ -1790,13 +1937,17 @@ const TransitMap = {
               `<span class="tm-popup-count ui-mono">${group.lines.length}</span>` +
               `</header>` +
               `<div class="tm-popup-lines">${group.lines
-                .map(
-                  (line) =>
+                .map((line) => {
+                  const mark =
+                    this.swatchHtml(line.color) + `<span class="ui-truncate">${this.escapeHtml(line.label)}</span>`
+                  // A line the map has no path for can't be picked.
+                  if (!line.route) return `<span class="ui-chip">${mark}</span>`
+                  return (
                     `<button type="button" class="ui-chip" aria-pressed="false"` +
                     ` data-focus-route="${this.escapeHtml(JSON.stringify(line.route))}"` +
-                    ` title="Show the ${this.escapeHtml(line.label)} line on the map">` +
-                    `${this.swatchHtml(line.color)}<span class="ui-truncate">${this.escapeHtml(line.label)}</span></button>`
-                )
+                    ` title="Show the ${this.escapeHtml(line.label)} line on the map">${mark}</button>`
+                  )
+                })
                 .join("")}</div>` +
               `</section>`
             )
@@ -1838,14 +1989,13 @@ const TransitMap = {
   },
 
   // A colour from the data, shown as a swatch beside its name (DESIGN.md
-  // section 3.6). It never colours text or chrome.
-  // A short stroke for a line or a mode, a dot for a place: the marks the
-  // menu's legend uses.
-  swatchHtml(color, mark = "line") {
-    return `<span class="tm-swatch-${mark}" style="--swatch: ${this.safeColor(color)}" aria-hidden="true"></span>`
+  // section 3.6). It never colours text or chrome. The swatch is a short
+  // stroke, the mark the menu's legend uses for a line or a mode.
+  swatchHtml(color) {
+    return `<span class="tm-swatch-line" style="--swatch: ${this.safeColor(color)}" aria-hidden="true"></span>`
   },
 
-  // Flies to the visitor's location. The button says it is working while
+  // Moves the map to the visitor's location. The button says it is working while
   // the browser looks, and a failure says why rather than doing nothing.
   locateUser() {
     const button = document.getElementById("map-locate")
@@ -1883,7 +2033,7 @@ const TransitMap = {
           this.userMarker.setLngLat(lngLat)
         }
 
-        this.map.flyTo({center: lngLat, zoom: Math.max(this.map.getZoom(), 13), duration: 850})
+        this.map.jumpTo({center: lngLat, zoom: Math.max(this.map.getZoom(), 13)})
       },
       (error) => {
         settle()
@@ -2026,6 +2176,7 @@ const TransitMap = {
     if (this.popupPinHandler) this.map.off("move", this.popupPinHandler)
     this.popupPinHandler = null
     this.popupPin = null
+    this.openStation = null
     delete this.el.dataset.popupMoved
 
     const panel = this.el.querySelector("[data-map-detail]")
@@ -2085,10 +2236,10 @@ const TransitMap = {
       const agency = line.agency && line.agency !== label ? line.agency : null
       const group = groups.get(category) || {category, lines: [], seen: new Set()}
 
-      const key = `${label}::${agency || ""}`
-      if (group.seen.has(key)) return
-      group.seen.add(key)
-      group.lines.push({label, agency, color: line.color, route: {category, agency: line.agency ?? null, name: line.name ?? null, color: line.color ?? null}})
+      if (group.seen.has(lineKey(line))) return
+      group.seen.add(lineKey(line))
+      const route = {category, agency: line.agency ?? null, name: line.name ?? null, color: line.color ?? null}
+      group.lines.push({label, agency, color: line.color, route: line.drawn === false ? null : route})
       groups.set(category, group)
     })
 

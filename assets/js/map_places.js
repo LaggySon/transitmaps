@@ -4,9 +4,9 @@
 // and need no import: the work here is deciding which of its ~80 raw classes
 // are worth showing, and drawing a pin for each group.
 //
-// Labels and colours for the groups live server-side in `MapLive` (the sidebar
-// renders them too); this module owns what a group means on the map — which
-// OSM classes belong to it, and what its pin looks like.
+// Labels for the groups live server-side in `MapLive` (the sidebar renders them
+// too); this module owns what a group means on the map — which OSM classes
+// belong to it, and what its pin looks like.
 
 import {withAlpha} from "./map_palette"
 
@@ -149,9 +149,9 @@ const PLACE_GLYPHS = {
 
 export const placePinId = (group) => `place-pin-${group}`
 
-// MapLibre's sprite ships no SDF icons, so sprite glyphs cannot be tinted to a
-// category colour. Painting each pin onto a canvas gives full control instead:
-// a coloured disc, a ring in the page's background colour so pins stay
+// MapLibre's sprite ships no SDF icons, so sprite glyphs cannot be tinted from
+// the style. Painting each pin onto a canvas gives full control instead: a
+// disc in the pin colour, a ring in the page's background colour so pins stay
 // legible over parks and water, and the group's glyph in white.
 export const renderPlacePin = (color, group, pixelRatio, ring) => {
   const size = Math.round(PIN_PX * pixelRatio)
@@ -212,7 +212,7 @@ export const placeFilter = (groups) => {
 
 // Label colours come from the map palette (map_palette.js).
 export const placeLabelPaint = (palette) => ({
-  "text-color": palette.muted,
+  "text-color": palette.label,
   "text-halo-color": withAlpha(palette.background, 0.96),
 })
 
@@ -225,16 +225,14 @@ export const placeLayer = (palette) => ({
   filter: placeFilter(allGroups()),
   layout: {
     "icon-image": placeIconImage(),
-    "icon-size": ["interpolate", ["linear"], ["zoom"], 14, 0.56, 16, 0.78, 17, 0.92, 19, 1],
-    // From zoom 16 every pin is drawn, overlapping or not: by then you are
-    // reading a single neighbourhood and a place quietly missing from the map
-    // is worse than two pins touching. Below 16 collision still thins the
-    // field, since a whole city's worth of overlapping pins is unreadable.
-    "icon-allow-overlap": ["step", ["zoom"], false, 16, true],
-    // And under 16, barely any breathing room is demanded, so a place is
-    // dropped only when it would genuinely overlap its neighbour rather than
-    // merely crowd it.
-    "icon-padding": ["interpolate", ["linear"], ["zoom"], 14, 2, 16, 1],
+    "icon-size": 0.72,
+    // A pin is never drawn over another, at any zoom: a crowded street thins
+    // out rather than piling pins on top of each other.
+    "icon-allow-overlap": false,
+    // The room a pin keeps from its neighbours. Generous when the view is wide,
+    // where a dense street has to thin, and little when it is close enough to
+    // read each block.
+    "icon-padding": ["interpolate", ["linear"], ["zoom"], 14, 14, 17, 8, 19, 2],
     // OSM ranks the most prominent place in a tile lowest, and symbols with the
     // lower sort key are placed first — so on the rare occasion two pins truly
     // cannot both fit, the landmark is the one that stays. Unranked features

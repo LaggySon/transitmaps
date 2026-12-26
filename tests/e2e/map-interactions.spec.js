@@ -219,3 +219,92 @@ test("shows photos taken near a station", async ({page}) => {
   await expect(page.locator("#photos-street-view")).toHaveAttribute("href", /map_action=pano/)
   await expect(page.locator("#photos-image-search")).toHaveAttribute("href", /tbm=isch&q=/)
 })
+
+// The map's own name layers, read from the map: "Station names" hides only
+// the station names, and "Line names" only the line names.
+const layerVisibility = (page, layer) =>
+  page.evaluate((id) => {
+    const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+    if (!hook.map.getLayer(id)) return null
+    return hook.map.getLayoutProperty(id, "visibility") ?? "visible"
+  }, layer)
+
+test("station names and line names switch separately", async ({page}) => {
+  await page.locator("#map-menu-button").click()
+  await expect.poll(() => layerVisibility(page, "metro-station-labels")).toBe("visible")
+  await expect.poll(() => layerVisibility(page, "metro-line-labels")).toBe("visible")
+
+  await page.locator("#map-detail-labels").click()
+  await expect.poll(() => layerVisibility(page, "metro-station-labels")).toBe("none")
+  await expect.poll(() => layerVisibility(page, "metro-line-labels")).toBe("visible")
+
+  await page.locator("#map-detail-labels").click()
+  await page.locator("#map-detail-lines").click()
+  await expect.poll(() => layerVisibility(page, "metro-station-labels")).toBe("visible")
+  await expect.poll(() => layerVisibility(page, "metro-line-labels")).toBe("none")
+})
+
+// The basemap's style request fails: the map says so over itself, instead of
+// "Loading map…" staying up for ever, and Retry asks for the style again.
+test("a basemap that fails to load can be retried", async ({page}) => {
+  let failing = true
+  await page.route("**/tiles/styles/positron", (route) =>
+    failing ? route.fulfill({status: 500, body: "Unavailable"}) : route.continue()
+  )
+  await page.reload()
+
+  const notice = page.locator("[data-map-notice]")
+  await expect(notice).toBeVisible({timeout: 30_000})
+  await expect(notice.locator("[data-map-notice-text]")).toHaveText("The map failed to load.")
+  await expect(page.locator(".map-loading")).toBeHidden()
+
+  failing = false
+  await notice.locator("[data-map-notice-retry]").click()
+  await expect(notice).toBeHidden()
+  await expect(page.locator(".map-loading")).toBeVisible()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-map-ready", "true", {timeout: 60_000})
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-transit-ready", "true")
+})
+
+// A station served by two modes is named once, by the mode that labels it.
+test("a station served by two modes is named once", async ({page}) => {
+  await page.route("**/api/stops.geojson?*", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: {type: "Point", coordinates: [-0.1276, 51.5072]},
+            properties: {
+              name: "London Central",
+              station: true,
+              categories: ["metro", "rail"],
+              lines: [
+                {name: "Metro Line", agency: "Visual Transit", color: "#007AFF", category: "metro"},
+                {name: "Rail Line", agency: "Visual Transit", color: "#5856D6", category: "rail"},
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  })
+  await page.reload()
+  await page.locator("#transit-map[data-map-idle='true']").waitFor()
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+        const layers = hook.map.getStyle().layers.map((layer) => layer.id).filter((id) => id.endsWith("-station-labels"))
+        return hook.map
+          .queryRenderedFeatures({layers})
+          .filter((feature) => feature.properties.name === "London Central")
+          .map((feature) => feature.layer.id)
+      })
+    )
+    .toEqual(["metro-station-labels"])
+})

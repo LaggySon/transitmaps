@@ -19,6 +19,9 @@ const TOKENS = {
   boundary: "--map-boundary",
   label: "--map-label",
   waterLabel: "--map-water-label",
+  areaLabel: "--map-area-label",
+  buildingOutline: "--map-building-outline",
+  pin: "--map-pin",
 }
 
 const channels = (color) => (color.match(/[\d.]+/g) || [0, 0, 0]).slice(0, 3).map(Number)
@@ -75,6 +78,55 @@ export const DARK_LINE = [
   ],
   80,
 ]
+
+// WCAG relative luminance of an sRGB colour given as [r, g, b] in 0–255.
+const luminance = ([r, g, b]) => {
+  const linear = (value) => {
+    const c = value / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+// The same relative luminance, as a MapLibre expression over a line's colour.
+const lineLuminance = () => {
+  const channel = (index) => [
+    "let",
+    "c",
+    ["/", ["at", index, ["var", "rgba"]], 255],
+    [
+      "case",
+      ["<=", ["var", "c"], 0.04045],
+      ["/", ["var", "c"], 12.92],
+      ["^", ["/", ["+", ["var", "c"], 0.055], 1.055], 2.4],
+    ],
+  ]
+
+  return [
+    "let",
+    "rgba",
+    ["to-rgba", ["to-color", ["get", "color"], "#6e6e73"]],
+    [
+      "+",
+      ["*", 0.2126, channel(0)],
+      ["*", 0.7152, channel(1)],
+      ["*", 0.0722, channel(2)],
+    ],
+  ]
+}
+
+// A line's name is written in the line's own colour only where that colour
+// reads against the background at WCAG's 4.5:1; otherwise in the foreground.
+// The limit comes from the background's luminance: a dark line on a light map
+// must be at or below it, a light one on a dark map at or above.
+export const lineNameColor = (palette) => {
+  const background = luminance(channels(palette.background))
+  const readable = palette.dark
+    ? [">=", lineLuminance(), 4.5 * (background + 0.05) - 0.05]
+    : ["<=", lineLuminance(), (background + 0.05) / 4.5 - 0.05]
+
+  return ["case", readable, ["get", "color"], palette.foreground]
+}
 
 // A line's own colour mixed `amount` of the way to `background` (an rgb()
 // string), opaque, for lines that step back while another has focus.

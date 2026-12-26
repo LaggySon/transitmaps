@@ -31,7 +31,10 @@
   --map-motorway-casing: light-dark(#c4c4c4, #242424);
   --map-boundary: light-dark(#b3b3b3, #4d4d4d);
   --map-label: light-dark(#6b6b6b, #8f8f8f);
-  --map-water-label: light-dark(#8c8c8c, #6b6b6b);
+  --map-water-label: light-dark(#5e5e5e, #808080);
+  --map-area-label: light-dark(#6f6f6f, #7f7f7f);
+  --map-building-outline: light-dark(#dbdbda, #2c2c2c);
+  --map-pin: light-dark(#8c8c8c, #767676);
 }
 
 /* ---------- Page ---------- */
@@ -411,24 +414,13 @@ input[type="search"]::-webkit-search-cancel-button {
   }
 }
 
-/* Legend marks for colours from the data (section 3.6): a short stroke for a
-   kind of line, a dot for a kind of place, as each is drawn on the map. */
-.tm-swatch-line,
-.tm-swatch-dot {
-  flex: none;
-  background: var(--swatch, var(--label));
-}
-
+/* Legend mark for a colour from the data (section 3.6): a short stroke, as a
+   line is drawn on the map. */
 .tm-swatch-line {
+  flex: none;
   width: 0.9rem;
   height: 3px;
-}
-
-.tm-swatch-dot {
-  width: 0.55rem;
-  height: 0.55rem;
-  margin: 0 0.175rem;
-  border-radius: 50%;
+  background: var(--swatch, var(--label));
 }
 
 /* A search result or a pack: name over a meta line, one action on the right. */
@@ -640,8 +632,32 @@ body.playwright-visuals .tm-zoom-readout {
   color: var(--link);
 }
 
+/* MapLibre paints the "i" as a black picture, which is lost on a dark map.
+   The same symbol is drawn in the text colour instead, from the vendor's
+   own path, and the picture is dropped. */
 .maplibregl-ctrl-attrib-button {
   background-color: transparent;
+  background-image: none;
+  color: var(--muted-foreground);
+}
+
+.maplibregl-ctrl-attrib-button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill-rule='evenodd' d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill-rule='evenodd' d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+
+/* MapLibre drops the outline and its blue halo; the page's focus ring stays. */
+.maplibregl-ctrl-attrib-button:focus {
+  box-shadow: none;
+}
+
+.maplibregl-ctrl-attrib-button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .maplibregl-popup {

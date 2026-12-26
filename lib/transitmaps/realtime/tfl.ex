@@ -38,6 +38,16 @@ defmodule Transitmaps.Realtime.Tfl do
     {:ok, nil}
   end
 
+  @doc """
+  What every request to TfL's API carries. Its caches keep one answer per
+  address, in XML when somebody asked for that first, whatever the next
+  request accepts. An address that names the format is only ever JSON.
+  """
+  def params do
+    key = System.get_env("TFL_APP_KEY")
+    [format: "json"] ++ if(key, do: [app_key: key], else: [])
+  end
+
   @doc "Whether `feed` is TfL's, whose stations' departures come from here."
   def feed?(%{name: "tfl"}), do: true
   def feed?(_feed), do: false
@@ -192,7 +202,7 @@ defmodule Transitmaps.Realtime.Tfl do
       [
         receive_timeout: @timeout_ms,
         retry: false,
-        params: if(key = System.get_env("TFL_APP_KEY"), do: [app_key: key], else: [])
+        params: params()
       ]
       |> Keyword.merge(Application.get_env(:transitmaps, __MODULE__, [])[:req_options] || [])
 

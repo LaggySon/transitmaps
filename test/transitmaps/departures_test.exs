@@ -436,6 +436,8 @@ defmodule Transitmaps.DeparturesTest do
 
       Req.Test.stub(Transitmaps.Realtime.Tfl, fn conn ->
         assert conn.request_path == "/StopPoint/940GZZLUKSX/Arrivals"
+        # Without it, TfL's caches can answer in XML.
+        assert Plug.Conn.fetch_query_params(conn).query_params["format"] == "json"
 
         Req.Test.json(conn, [
           %{
@@ -479,7 +481,22 @@ defmodule Transitmaps.DeparturesTest do
 
     test "say when TfL can't be reached", %{stop: stop} do
       Req.Test.stub(Transitmaps.Realtime.Tfl, &Plug.Conn.send_resp(&1, 500, "oops"))
-      assert %{live: "unavailable", departures: []} = Departures.list([stop.id])
+
+      assert %{live: "unavailable", missing: ["Transport for London"], departures: []} =
+               Departures.list([stop.id])
+    end
+
+    test "say when only TfL can't be reached", %{stop: stop, tmp_dir: dir} do
+      {_feed, stops} = import_tiny!(dir, feed: %{catalog_id: "mdb-9001"})
+      stub_trip_updates([[{1, encode([{1, "T1"}, {3, "20260302"}])}]])
+
+      Req.Test.stub(
+        Transitmaps.Realtime.Tfl,
+        &Plug.Conn.send_resp(&1, 200, "<ArrayOfPrediction/>")
+      )
+
+      assert %{live: "live", missing: ["Transport for London"], departures: [_ | _]} =
+               Departures.list([stop.id, stops["ST1"]], now: @now)
     end
 
     test "are marked as having departures to show", %{feed: feed} do

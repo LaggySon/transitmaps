@@ -48,7 +48,7 @@ defmodule Transitmaps.Departures do
   @doc """
   The next departures from stops `stop_ids` (`stops` rows), at most
   `:limit` of them (default #{@default_limit}, at most #{@max_limit}), as
-  `%{departures, more, timezone, live, updated_at, timetable, now}`:
+  `%{departures, more, timezone, live, missing, updated_at, timetable, now}`:
 
     * `departures` — `%{time, scheduled, delay, status, destination,
       platform, line, service, turn_up}`, `time` (when it leaves, live or not) and
@@ -63,6 +63,8 @@ defmodule Transitmaps.Departures do
       common one where they differ)
     * `live` — `"live"` when live times came in, `"unavailable"` when the
       agency's live feed couldn't be reached, `"none"` when it has none
+    * `missing` — the agencies whose live feed couldn't be reached, also
+      when another's could
     * `updated_at` — when the live times were fetched (Unix), or nil
     * `timetable` — `"ok"`, `"expired"` (the import is older than its
       timetable runs), or `"none"`
@@ -83,7 +85,8 @@ defmodule Transitmaps.Departures do
       end)
       |> Enum.map(fn {feed, feed_stops} ->
         result = feed_departures(feed, feed_stops, now, limit)
-        %{result | departures: Enum.map(result.departures, &Map.put(&1, :feed, feed))}
+        departures = Enum.map(result.departures, &Map.put(&1, :feed, feed))
+        Map.merge(result, %{feed: feed, departures: departures})
       end)
 
     departures =
@@ -103,6 +106,8 @@ defmodule Transitmaps.Departures do
       more: length(departures) > limit,
       timezone: timezone(stops),
       live: live_status(results),
+      missing:
+        Enum.uniq(for %{live: "unavailable", feed: feed} <- results, do: feed.label || feed.name),
       updated_at:
         results |> Enum.map(& &1.updated_at) |> Enum.reject(&is_nil/1) |> Enum.min(fn -> nil end),
       timetable: timetable_status(results),

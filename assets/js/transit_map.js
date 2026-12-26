@@ -2671,6 +2671,9 @@ const TransitMap = {
 
     if (popped) {
       this.forgetView()
+      // A line still waiting for its track belongs to the address just left:
+      // the view about to come back may have it drawn.
+      this.pendingLine = null
       // The view is set now, not at the hashchange that follows.
       this.map._hash?._onHashChange()
       const filters = this.filtersIn(location.search)
@@ -2727,7 +2730,8 @@ const TransitMap = {
   restoreLine(line, {focus}) {
     const current = this.current
     const keys = ["category", "agency", "name", "color"]
-    if (current?.kind === "line" && keys.every((key) => current.line[key] === line[key])) return
+    const open = this.panelElement() && current?.kind === "line"
+    if (open && keys.every((key) => current.line[key] === line[key])) return
 
     this.closePanel()
     // A page opened without a view of its own goes to the line.

@@ -726,6 +726,63 @@ test("a city picked in the search closes the station that was open", async ({pag
   await expectView(page, before)
 })
 
+// An agency's area is where most of its stations and its lines are, and those
+// are drawn a little simplified: the last station can lie just outside.
+test("opens a station just past the edge of its agency's area", async ({page}) => {
+  await inMap(page, (hook) => {
+    hook.feeds = hook.feeds.map((feed) => ({...feed, bounds: [[-8.8, 49.7], [-0.1286, 59.2]]}))
+    hook.showStation({lng: -0.1276, lat: 51.5072, name: "London Central"})
+  })
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+})
+
+const RAIL_LINE = {category: "rail", agency: "Visual Transit", name: "Rail Line", color: "#5856D6"}
+
+// A line picked in the search opens once its track is drawn. Going back
+// before that lets go of it, and going forward opens it after all.
+test("Back lets go of a searched line that isn't drawn yet", async ({page}) => {
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  await page.route("**/api/routes.geojson?*", async (route) => {
+    await held
+    await route.fallback()
+  })
+  await inMap(page, (hook, line) => void hook.showLine({...line, bounds: [[-3.4, 53.2], [-3.1, 53.4]]}), RAIL_LINE)
+  await expect(page).toHaveURL(/line=rail/)
+
+  await page.goBack()
+  await expect(page).not.toHaveURL(/line=/)
+  await page.goForward()
+  await expect(page).toHaveURL(/line=rail/)
+  await expect(panel(page)).toBeHidden()
+  release()
+  await expect(panel(page).locator(".tm-detail-title")).toContainText("Rail Line")
+})
+
+// A line named by the address and out of sight is asked of the server; the
+// answer to an address already left changes nothing.
+test("a line found after going back stays closed", async ({page}) => {
+  await inMap(page, (hook) => {
+    const push = hook.pushEvent
+    hook.pushEvent = function (event, payload, reply) {
+      if (event === "line-bounds") window.foundLine = () => reply({bounds: [[-0.5, 51.4], [0.1, 51.6]]})
+      else push.call(this, event, payload, reply)
+    }
+    const elsewhere = "&line=rail~Visual+Transit~Another+Line~%23123456"
+    history.pushState(history.state, "", location.search + elsewhere + location.hash)
+    history.pushState(history.state, "", location.search.replace(elsewhere, "") + location.hash)
+  })
+  const start = page.url()
+
+  await page.goBack()
+  await page.waitForFunction(() => window.foundLine)
+  await page.goForward()
+  await expect(page).toHaveURL(start)
+  await page.evaluate(() => window.foundLine())
+  await expect(page).toHaveURL(start)
+  await expect(panel(page)).toBeHidden()
+})
+
 test("closing a train returns to the view before it", async ({page}) => {
   await openCentralStation(page)
   const before = await view(page)

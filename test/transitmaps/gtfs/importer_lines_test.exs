@@ -70,4 +70,36 @@ defmodule Transitmaps.Gtfs.ImporterLinesTest do
 
     assert %Route{short_name: "SHUTTLE", long_name: nil, color: nil} = route
   end
+
+  # The map loads an agency while its area is in view, so a line mustn't run
+  # out of it: zoomed in on Epping, the Central line would be gone.
+  test "an agency's area reaches the ends of its lines, TfL's too" do
+    route = %{
+      route_id: "tfl:central",
+      agency_name: "Transport for London",
+      short_name: "Central",
+      long_name: "Central",
+      route_type: 1,
+      category: "metro",
+      color: "#DC241F",
+      text_color: "#FFFFFF",
+      geometry: %{
+        "type" => "MultiLineString",
+        "coordinates" => [[[-0.437, 51.549], [-0.089, 51.513], [0.114, 51.694]]]
+      }
+    }
+
+    bank = %{
+      stop_id: "940GZZLUBNK",
+      name: "Bank",
+      lat: 51.513,
+      lon: -0.089,
+      location_type: 1,
+      route_ids: ["tfl:central"]
+    }
+
+    {:ok, feed} = Importer.persist_rows("tfl", "test", [route], [bank])
+
+    assert %Feed{min_lon: -0.437, min_lat: 51.513, max_lon: 0.114, max_lat: 51.694} = feed
+  end
 end

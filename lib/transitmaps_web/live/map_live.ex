@@ -1215,10 +1215,16 @@ defmodule TransitmapsWeb.MapLive do
   # the map is not showing everything.
   defp changed_count(assigns) do
     modes =
-      Enum.count(@mode_ids, &(MapSet.member?(assigns.enabled, &1) != &1 in @default_enabled))
+      Enum.count(
+        @mode_ids,
+        &(MapSet.member?(assigns.enabled, &1) != Enum.member?(@default_enabled, &1))
+      )
 
     details =
-      Enum.count(@details, &(MapSet.member?(assigns.details, &1) != &1 in @default_details))
+      Enum.count(
+        @details,
+        &(MapSet.member?(assigns.details, &1) != Enum.member?(@default_details, &1))
+      )
 
     places = Enum.count(@place_ids, &(not MapSet.member?(assigns.places, &1)))
 

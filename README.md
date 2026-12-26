@@ -51,6 +51,29 @@ Start it with:
 pg_ctl -D .pgdata -l .pgdata/pg.log start
 ```
 
+## What is open
+
+Stations, lines, trains and places open in one panel: under the search box,
+or along the bottom of a phone's map. A station has its departures, lines
+and photos; a departure opens to its train's run; a line lists its ends, its
+routes and stops, and the other lines at the spot clicked; a place names the
+nearest station. The map keeps what is opened out from under the panel, and
+goes back to the view it had when a line or a run is closed. Escape closes
+one thing at a time.
+
+The address says what is open (`assets/js/address.js`), beside the filters
+and before the `#map=` view, so it can be reloaded and shared, and Back and
+Forward step through it:
+
+- `station=51.53080,-0.12380,King's Cross` (latitude, longitude, name)
+- `train=12~T1~2026-03-02~4~1793030000` (feed, trip, date, stop sequence,
+  time), with `station`
+- `tab=lines` or `tab=photos`, when a station's panel isn't on Departures
+- `line=metro~MTA New York City Transit~A C E~#2850AD` (mode, agency, name,
+  colour)
+
+(Shown unencoded; a `#` or `&` in a value is percent-encoded.)
+
 ## Agencies
 
 Every imported feed is an agency the map can draw. Its service area (the
@@ -322,7 +345,7 @@ per station (see Departures).
   where a line ends and which stations it calls at
 - `Transitmaps.Departures` + `TransitmapsWeb.DepartureController` — a
   station's next departures, its timetable with live times laid over it;
-  `assets/js/station_departures.js` is the board in the station's popup
+  `assets/js/station_departures.js` is the board in the station's panel
 - `Transitmaps.Realtime` (with `Realtime.GtfsRt`, a reader for the trip
   updates in a GTFS Realtime feed) and `Realtime.Tfl` — live times, cached
   while stations are open

@@ -197,6 +197,64 @@ defmodule TransitmapsWeb.MapLiveTest do
     end
   end
 
+  describe "an address that names what is open" do
+    @describetag :capture_log
+
+    alias Transitmaps.GtfsFixture
+    alias Transitmaps.Gtfs.Importer
+
+    setup do
+      GtfsFixture.write!("tmp/fixtures/tiny-gtfs.zip")
+      on_exit(fn -> File.rm("tmp/fixtures/tiny-gtfs.zip") end)
+      {:ok, feed} = Importer.import_feed("gb-rail", "tmp/fixtures/tiny-gtfs.zip")
+      %{feed: feed}
+    end
+
+    # The title as the first render of the page writes it.
+    defp title(conn, params) do
+      conn
+      |> get(~p"/?#{params}")
+      |> html_response(200)
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("title")
+      |> LazyHTML.text()
+      |> String.split()
+      |> Enum.join(" ")
+    end
+
+    test "titles the page with a real station", %{conn: conn} do
+      assert title(conn, station: "51.52000,-0.10000,station 2") == "Station 2 · Transit Maps"
+    end
+
+    test "never prints a name the search doesn't know", %{conn: conn} do
+      default = "Transit Maps · Explore public transport"
+
+      for params <- [
+            [station: "51.52000,-0.10000,Made up"],
+            # A real name, a long way from where it is.
+            [station: "48.85000,2.35000,Station 2"],
+            [station: "nonsense"],
+            [line: "rail~Nobody~Made up~#000000"]
+          ] do
+        assert title(conn, params) == default
+      end
+    end
+
+    test "titles the page with a real line", %{conn: conn} do
+      assert title(conn, line: "rail~Tiny Rail~T1~#000000") == "T1 · Transit Maps"
+    end
+
+    test "tells the map where a line it can't see is", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      view
+      |> element("#transit-map")
+      |> render_hook("line-bounds", %{"category" => "rail", "name" => "T1"})
+
+      assert_reply(view, %{bounds: [[_, _], [_, _]]})
+    end
+  end
+
   describe "adding agencies" do
     @describetag :capture_log
 
@@ -436,6 +494,30 @@ defmodule TransitmapsWeb.MapLiveTest do
     assert has_element?(view, ~s{#transit-map[data-details='[]']})
     assert has_element?(view, ~s{#transit-map[data-places='["food"]']})
     assert has_element?(view, ~s{#transit-map[data-hidden='[7]']})
+  end
+
+  test "restores the filters of an address gone back to", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    render_hook(view, "restore-filters", %{"query" => "?modes=bus&details=&hide=7&station=x"})
+
+    assert_push_event(view, "categories-changed", %{enabled: ["bus"]})
+    assert_push_event(view, "details-changed", %{enabled: []})
+    assert_push_event(view, "agencies-hidden", %{hidden: [7]})
+    refute_push_event(view, "places-changed", %{})
+    refute_push_event(view, "url-state", %{})
+
+    # The same again changes nothing.
+    render_hook(view, "restore-filters", %{"query" => "?modes=bus&details=&hide=7"})
+    refute_push_event(view, "categories-changed", %{})
+  end
+
+  test "Back and Forward leave the page as it is", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#map-menu-button") |> render_click()
+
+    render_patch(view, ~p"/?station=1,2,Anywhere")
+    assert has_element?(view, "#map-menu")
   end
 
   test "starts with every place category shown", %{conn: conn} do

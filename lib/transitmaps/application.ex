@@ -8,6 +8,8 @@ defmodule Transitmaps.Application do
 
   @gb_refresh_delay :timer.minutes(10)
   @tfl_refresh_delay :timer.minutes(15)
+  @tfl_refresh_attempts 6
+  @tfl_retry_delay :timer.minutes(10)
 
   @impl true
   def start(_type, _args) do
@@ -69,7 +71,12 @@ defmodule Transitmaps.Application do
       # Stagger this behind the national feed so the two imports never fight
       # each other (or the first visitor) immediately after a deployment.
       Process.sleep(@tfl_refresh_delay)
-      refresh("TfL", fn -> Transitmaps.Gtfs.TflImporter.import(cache: false) end)
+
+      # The tracks come from OpenStreetMap's servers, which are often too busy.
+      Enum.find(1..@tfl_refresh_attempts, fn attempt ->
+        if attempt > 1, do: Process.sleep(@tfl_retry_delay)
+        refresh("TfL", fn -> Transitmaps.Gtfs.TflImporter.import(cache: false) end) == :ok
+      end)
     end
   end
 
@@ -79,6 +86,7 @@ defmodule Transitmaps.Application do
     case import.() do
       {:error, reason} ->
         Logger.error("#{label} startup refresh failed: #{inspect(reason)}")
+        :error
 
       _ok ->
         :ok
@@ -89,12 +97,16 @@ defmodule Transitmaps.Application do
         "#{label} startup refresh failed; keeping existing map data:\n" <>
           Exception.format(:error, error, __STACKTRACE__)
       )
+
+      :error
   catch
     kind, reason ->
       Logger.error(
         "#{label} startup refresh failed; keeping existing map data:\n" <>
           Exception.format(kind, reason, __STACKTRACE__)
       )
+
+      :error
   end
 
   # Tell Phoenix to update the endpoint configuration

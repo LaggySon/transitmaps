@@ -1,4 +1,4 @@
-// A station's departure board, inside its popup: the timetable, with live
+// A station's departure board, inside the details panel: the timetable, with live
 // times where the agency publishes them (Transitmaps.Departures). It asks
 // /api/departures when the station opens and every 30 seconds while it stays
 // open, keeping the last list on screen while a new one loads. In between, the
@@ -84,6 +84,8 @@ export class DepartureBoard {
   // with the focus on that departure.
   openService(departure) {
     this.pause()
+    // Where the board was read to, to come back to.
+    this.boardScroll = this.scroller()?.scrollTop || 0
     this.serviceView = new ServiceTimetable(this.panel, departure.service, {
       here: this.ids,
       clockOffset: this.clockOffset,
@@ -104,9 +106,15 @@ export class DepartureBoard {
     this.serviceView = null
     this.onService?.(null)
     this.render()
+    if (this.scroller()) this.scroller().scrollTop = this.boardScroll
     ;(this.serviceButton(service) || this.panel.querySelector("[data-service]"))?.focus()
     this.load()
     this.startTimers()
+  }
+
+  // The part of the details panel that scrolls.
+  scroller() {
+    return this.panel.closest(".tm-detail-scroll")
   }
 
   async load() {
@@ -138,7 +146,7 @@ export class DepartureBoard {
   }
 
   renderLoading() {
-    this.panel.innerHTML = `<p class="tm-popup-empty" role="status">Loading departures…</p>`
+    this.panel.innerHTML = `<p class="tm-detail-empty" role="status">Loading departures…</p>`
   }
 
   render() {
@@ -151,6 +159,7 @@ export class DepartureBoard {
       : ""
 
     if (!this.result) {
+      if (!this.error) return this.renderLoading()
       this.panel.innerHTML = failure
       this.bind()
       return
@@ -159,7 +168,7 @@ export class DepartureBoard {
     const {timezone, live, timetable, more} = this.result
     const now = this.now()
     // A refresh keeps the reader's place: the scroll, and the focused button.
-    const scroll = this.panel.scrollTop
+    const scroll = this.scroller()?.scrollTop || 0
     const focused = ["data-departures-more", "data-departures-retry"].find((name) =>
       document.activeElement?.hasAttribute?.(name)
     )
@@ -178,7 +187,7 @@ export class DepartureBoard {
           (this.loadingMore ? ` disabled>Loading…</button>` : `>Later departures</button>`)
         : "")
     this.bind()
-    this.panel.scrollTop = scroll
+    if (this.scroller()) this.scroller().scrollTop = scroll
     if (focused) this.panel.querySelector(`[${focused}]`)?.focus()
     else if (focusedService) this.serviceButton(focusedService)?.focus()
   }

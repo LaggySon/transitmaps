@@ -1,7 +1,7 @@
 // One service's whole run, opened from a departure on a station's board
 // (Transitmaps.Services): every stop it calls at that day, with its times,
 // platforms, and live times where the agency publishes them. It takes the
-// board's place in the popup until "Back to departures". With live times
+// board's place in the details panel until "Back to departures". With live times
 // it asks /api/service again every 30 seconds; a timetable alone doesn't
 // change, so it is read once. Each stop shows its time, in its own station's
 // zone, and its name; opening it shows its platform and the rest, and a way
@@ -48,9 +48,9 @@ export class ServiceTimetable {
   }
 
   start() {
-    this.panel.scrollTop = 0
     this.panel.classList.add("tm-service-panel")
-    this.panel.innerHTML = this.backHtml() + `<p class="tm-popup-empty" role="status">Loading stops…</p>`
+    this.panel.innerHTML = this.headWrap(this.backHtml()) + `<p class="tm-detail-empty" role="status">Loading stops…</p>`
+    if (this.scroller()) this.scroller().scrollTop = 0
     this.bind()
     this.panel.querySelector("[data-service-back]")?.focus()
     this.load()
@@ -77,19 +77,29 @@ export class ServiceTimetable {
     if (!button) return
 
     this.setOpen(button, index, true)
-    const list = this.panel.querySelector(".tm-service")
-    const row = button.closest(".tm-call")
-    list.scrollTop = Math.max(0, row.offsetTop - list.offsetTop - list.clientHeight / 3)
-
-    // On a phone the panel around the board scrolls too. It is moved by hand:
-    // scrollIntoView would also shift the map's own boxes.
-    const panel = button.closest(".tm-detail")
-    if (panel) {
-      const [box, frame] = [row.getBoundingClientRect(), panel.getBoundingClientRect()]
-      if (box.top < frame.top) panel.scrollTop -= frame.top - box.top
-      else if (box.bottom > frame.bottom) panel.scrollTop += box.bottom - frame.bottom
-    }
+    this.bringIntoView(button.closest(".tm-call"))
     button.focus({preventScroll: true})
+  }
+
+  // The part of the details panel that scrolls.
+  scroller() {
+    return this.panel.closest(".tm-detail-scroll")
+  }
+
+  // Puts a stop a third of the way down what shows under the way back and the
+  // service's name. It is moved by hand: scrollIntoView would also shift the
+  // map's own boxes.
+  bringIntoView(row) {
+    const scroller = this.scroller()
+    if (!scroller || !row) return
+    const head = this.panel.querySelector(".tm-service-head")?.offsetHeight || 0
+    const offset = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+    scroller.scrollTop += offset - head - (scroller.clientHeight - head) / 3
+  }
+
+  // The way back and what the service is, which stay in view as stops scroll.
+  headWrap(html) {
+    return `<div class="tm-service-head">${html}</div>`
   }
 
   setOpen(button, index, open) {
@@ -148,7 +158,7 @@ export class ServiceTimetable {
           : `<div class="ui-notice" data-status="failure" role="alert">` +
             `<span>Stops failed to load (${escapeHtml(this.error || "no answer")}).</span>` +
             `<button type="button" class="ui-button ui-button--quiet ui-button--small ui-notice-end" data-service-retry>Retry</button></div>`
-      this.panel.innerHTML = this.backHtml() + sentence
+      this.panel.innerHTML = this.headWrap(this.backHtml()) + sentence
       this.bind()
       return
     }
@@ -160,24 +170,22 @@ export class ServiceTimetable {
         `<button type="button" class="ui-button ui-button--quiet ui-button--small ui-notice-end" data-service-retry>Retry</button></div>`
       : ""
 
-    const scroll = this.panel.querySelector(".tm-service")?.scrollTop || 0
+    const scroll = this.scroller()?.scrollTop || 0
     const focused = document.activeElement
     const focusedStation = this.panel.contains(focused) ? focused.getAttribute("data-service-station") : null
     const focusedCall = this.panel.contains(focused) ? focused.getAttribute("data-service-call") : null
     const backFocused = this.panel.contains(focused) && focused.hasAttribute("data-service-back")
 
-    this.panel.innerHTML = this.backHtml() + failure + this.headHtml() + this.callsHtml()
+    this.panel.innerHTML = this.headWrap(this.backHtml() + failure + this.headHtml()) + this.callsHtml()
     this.bind()
 
     // The first time, the station it was opened from is brought into view;
     // a refresh keeps the reader's place and focus.
-    const list = this.panel.querySelector(".tm-service")
     if (!this.placed) {
       this.placed = true
-      const here = list?.querySelector(".tm-call[aria-current]")
-      if (here) list.scrollTop = Math.max(0, here.offsetTop - list.offsetTop - list.clientHeight / 3)
-    } else if (list) {
-      list.scrollTop = scroll
+      this.bringIntoView(this.panel.querySelector(".tm-call[aria-current]"))
+    } else if (this.scroller()) {
+      this.scroller().scrollTop = scroll
     }
 
     // Focus comes back without scrolling, or the Back button would pull the

@@ -103,6 +103,29 @@ export const mockTransitApis = async (page) => {
     await route.fulfill({contentType: "application/json", body: JSON.stringify(departuresFixture())})
   })
 
+  // Where a line goes: two routes, the second turning off for the north.
+  await page.route("**/api/line?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const station = (name, [lng, lat], id) => ({id, name, lng, lat})
+    const west = station("Heathrow", ROUTE_COORDINATES[0], 1)
+    const centre = station("London Central", ROUTE_COORDINATES[2], 101)
+    const east = station("Stratford International", ROUTE_COORDINATES[3], 102)
+    const north = station("Alexandra Palace", [-0.13, 51.594], 103)
+    const route_ = (stops, via) => ({from: stops[0].name, to: stops.at(-1).name, via, trips: 4, stops})
+
+    await route.fulfill({
+      json: {
+        name: params.get("name"),
+        agency: params.get("agency"),
+        category: params.get("category"),
+        color: params.get("color"),
+        long_name: null,
+        routes: [route_([west, centre, east], null), route_([west, north], "Camden")],
+        stations: [north, west, centre, east],
+      },
+    })
+  })
+
   // The first departure's run: London Central to Stratford International.
   await page.route("**/api/service?*", async (route) => {
     const now = Math.floor(Date.now() / 1000)

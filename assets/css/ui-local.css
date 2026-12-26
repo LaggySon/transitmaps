@@ -248,34 +248,77 @@ input[type="search"]::-webkit-search-cancel-button {
   }
 }
 
-/* On a phone, what was tapped opens in a panel along the bottom of the map,
-   where a popup would run off the screen's edge. */
+/* What is open, a station, a line, a train or a place: a panel under the
+   search box, or along the bottom of a phone's map. Its header and tabs stay
+   in view and the part under them scrolls. */
 .tm-detail {
+  --tm-detail-top: calc(var(--control-h-compact) + var(--space-4) + var(--space-3));
+  --tm-detail-room: min(36rem, calc(100% - var(--tm-detail-top) - var(--space-4)));
   position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
+  top: var(--tm-detail-top);
+  left: var(--space-4);
   z-index: 18;
-  max-height: 55%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--tm-side-w), calc(100% - var(--control-h) - 3 * var(--space-4)));
+  max-height: var(--tm-detail-room);
+  overflow: hidden;
   background: var(--surface);
-  border-top: 1px solid var(--border-strong);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+/* A station with departures keeps one height, so nothing moves as they arrive
+   or the tabs change. */
+.tm-detail--fixed {
+  height: var(--tm-detail-room);
 }
 
 .tm-detail[hidden] {
   display: none;
 }
 
+@media (max-width: 640px) {
+  .tm-detail {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    max-height: 55%;
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+
+  .tm-detail--fixed {
+    height: 55%;
+  }
+}
+
 .tm-detail-close {
   position: absolute;
   top: var(--space-2);
   right: var(--space-2);
-  z-index: 1;
+  z-index: 2;
 }
 
-.tm-detail .tm-popup-body {
-  max-height: none;
+.tm-detail-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tm-detail-header,
+.tm-detail-tabs {
+  flex: none;
+}
+
+.tm-detail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* Nothing downloaded in view: a prompt at the foot of the map. */
@@ -784,9 +827,9 @@ body.playwright-visuals .tm-zoom-readout {
   }
 }
 
-/* ---------- MapLibre's own controls and popups ---------- */
+/* ---------- MapLibre's own controls ---------- */
 
-/* MapLibre sets its own font on the map; its popups and controls use ours. */
+/* MapLibre sets its own font on the map; its controls use ours. */
 .maplibregl-map {
   font-family: var(--font-sans);
   font-size: var(--text-md);
@@ -840,65 +883,8 @@ body.playwright-visuals .tm-zoom-readout {
   outline-offset: 1px;
 }
 
-.maplibregl-popup {
-  z-index: 18;
-}
-
-.maplibregl-popup-content {
-  min-width: min(14rem, calc(100vw - 2rem));
-  max-width: min(18rem, calc(100vw - 2rem));
-  padding: 0;
-  overflow: hidden;
-  color: var(--foreground);
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  box-shadow: none;
-}
-
-.maplibregl-popup-anchor-top .maplibregl-popup-tip,
-.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
-.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
-  border-bottom-color: var(--border-strong);
-}
-
-.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
-.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
-.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
-  border-top-color: var(--border-strong);
-}
-
-.maplibregl-popup-anchor-left .maplibregl-popup-tip {
-  border-right-color: var(--border-strong);
-}
-
-.maplibregl-popup-anchor-right .maplibregl-popup-tip {
-  border-left-color: var(--border-strong);
-}
-
-.maplibregl-popup-close-button {
-  top: var(--space-3);
-  right: var(--space-3);
-  display: grid;
-  place-items: center;
-  width: var(--control-h-sm);
-  height: var(--control-h-sm);
-  font-size: var(--text-md);
-  line-height: 1;
-  color: var(--muted-foreground);
-  border-radius: var(--radius);
-  transition:
-    background-color var(--duration-color) ease,
-    color var(--duration-color) ease;
-}
-
-.maplibregl-popup-close-button:hover {
-  color: var(--foreground);
-  background: var(--hover-surface);
-}
-
 /* A station, a line, or a place: header band, then the facts. */
-.tm-popup-header {
+.tm-detail-header {
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
@@ -907,34 +893,19 @@ body.playwright-visuals .tm-zoom-readout {
   border-bottom: 1px solid var(--border);
 }
 
-/* A map popup is dragged by its header (see bindPopupDrag). */
-.tm-popup-handle {
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-
-.tm-popup-handle--dragging {
-  cursor: grabbing;
-}
-
-/* Moved off its place, the popup's tip would point at nothing; a ring
-   (.tm-selected) marks the place instead. */
-.tm-popup--moved .maplibregl-popup-tip {
-  visibility: hidden;
-}
-
-.tm-popup-header:only-child {
-  border-bottom: 0;
-}
-
-.tm-popup-title {
+.tm-detail-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
   font-size: var(--text-md);
   font-weight: 700;
   line-height: 1.25;
+  text-transform: none;
 }
 
-.tm-popup-meta {
+.tm-detail-meta {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -942,63 +913,61 @@ body.playwright-visuals .tm-zoom-readout {
   color: var(--muted-foreground);
 }
 
-.tm-popup-body {
+.tm-detail-body {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
-  max-height: 14rem;
   padding: var(--space-4);
-  overflow-y: auto;
 }
 
-.tm-popup-mode {
+.tm-detail-mode {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
-.tm-popup-mode-head {
+.tm-detail-mode-head {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
 }
 
-.tm-popup-mode-head .ui-label {
+.tm-detail-mode-head .ui-label {
   flex-shrink: 0;
 }
 
-.tm-popup-operator {
+.tm-detail-operator {
   flex: 1;
   font-size: var(--text-sm);
   color: var(--muted-foreground);
 }
 
-.tm-popup-count {
+.tm-detail-count {
   margin-left: auto;
   font-size: var(--text-sm);
   color: var(--muted-foreground);
 }
 
-.tm-popup-lines {
+.tm-detail-lines {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3);
 }
 
-.tm-popup-lines .ui-chip {
+.tm-detail-lines .ui-chip {
   max-width: 100%;
 }
 
 /* A line the map has no path for: the same chip, with nothing to press. */
-.tm-popup-lines span.ui-chip,
-.tm-popup-lines span.ui-chip:hover {
+.tm-detail-lines span.ui-chip,
+.tm-detail-lines span.ui-chip:hover {
   color: var(--muted-foreground);
   border-color: var(--border);
   cursor: default;
 }
 
-.tm-popup-empty {
+.tm-detail-empty {
   padding: var(--space-4);
   color: var(--muted-foreground);
 }
@@ -1012,7 +981,7 @@ body.playwright-visuals .tm-zoom-readout {
   padding: var(--space-4);
 }
 
-.tm-popup-body + .tm-photos {
+.tm-detail-body + .tm-photos {
   border-top: 1px solid var(--border);
 }
 
@@ -1068,20 +1037,87 @@ body.playwright-visuals .tm-zoom-readout {
   font-size: var(--text-sm);
 }
 
-/* A station with departures: tabs under the header, and a little more room
-   for a departure board. */
-.maplibregl-popup-content:has(.tm-popup--departures) {
-  min-width: min(18rem, calc(100vw - 2rem));
-  max-width: min(21rem, calc(100vw - 2rem));
-}
-
-.tm-popup-tabs {
+.tm-detail-tabs {
   padding: 0 var(--space-3);
 }
 
 .tm-departures-panel {
   gap: var(--space-3);
-  max-height: 20rem;
+}
+
+/* The lines that run through one spot, to choose among. */
+.tm-detail-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.tm-detail-chips .ui-chip {
+  max-width: 100%;
+}
+
+/* A line's ends, and how many stops it has between them. */
+.tm-line-ends {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  text-transform: none;
+}
+
+.tm-line-count {
+  flex: none;
+  font-weight: 400;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+.tm-stop-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A station in a list: the whole row opens it. */
+.tm-stop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: 100%;
+  min-height: var(--row-h);
+  margin: 0;
+  padding: var(--space-2) 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tm-stop-list li:first-child > .tm-stop-row,
+.tm-nearest > .tm-stop-row {
+  border-top: 0;
+}
+
+.tm-stop-row:hover .ui-truncate {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tm-stop-distance {
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.tm-nearest {
+  padding: var(--space-4) var(--space-4) 0;
 }
 
 .tm-departures-head {
@@ -1227,16 +1263,18 @@ body.playwright-visuals .tm-zoom-readout {
   text-underline-offset: 2px;
 }
 
-/* A service's run, in the board's place. Only its stops scroll, so the way
-   back and what the service is stay in view. */
-.tm-departures-panel.tm-service-panel {
-  overflow: hidden;
-}
-
-.tm-service {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
+/* A service's run, in the board's place. The way back and what the service
+   is stay at the top as its stops scroll. */
+.tm-service-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: calc(-1 * var(--space-4));
+  padding-block: var(--space-4) var(--space-2);
+  background: var(--surface);
 }
 
 .tm-service-back {
@@ -1331,7 +1369,7 @@ body.playwright-visuals .tm-zoom-readout {
 }
 
 
-/* What the phone's detail panel describes. */
+/* The station or place the details panel describes. */
 .tm-selected {
   width: 1.4rem;
   height: 1.4rem;

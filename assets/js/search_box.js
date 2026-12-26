@@ -52,6 +52,13 @@ const SearchBox = {
     }
     window.visualViewport?.addEventListener("resize", this.measureKeyboard)
     window.visualViewport?.addEventListener("scroll", this.measureKeyboard)
+
+    // The server closes Filters on Escape; the focus goes to their button.
+    this.escapeFilters = (event) => {
+      if (event.key !== "Escape" || document.querySelector("#add-dialog")) return
+      if (this.el.querySelector("#map-menu")) this.el.querySelector("#map-menu-button").focus()
+    }
+    window.addEventListener("keydown", this.escapeFilters)
   },
 
   // The server's patches drop the attributes set here.
@@ -65,6 +72,7 @@ const SearchBox = {
   },
 
   destroyed() {
+    window.removeEventListener("keydown", this.escapeFilters)
     window.visualViewport?.removeEventListener("resize", this.measureKeyboard)
     window.visualViewport?.removeEventListener("scroll", this.measureKeyboard)
     document.documentElement.style.removeProperty("--tm-keyboard")

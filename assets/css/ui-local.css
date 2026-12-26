@@ -1351,8 +1351,8 @@ body.playwright-visuals .tm-zoom-readout {
 }
 
 /* While disconnected, the filters cannot reach the server (section 12.1). */
-.phx-client-error .tm-side,
-.phx-server-error .tm-side {
+.phx-client-error .tm-side > *,
+.phx-server-error .tm-side > * {
   pointer-events: none;
   opacity: 0.45;
 }

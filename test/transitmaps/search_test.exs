@@ -59,6 +59,17 @@ defmodule Transitmaps.SearchTest do
     assert score("wetsminster", "Westminster", [], fuzzy: true) == 6
     refute score("bnak", "Bond Street", [], fuzzy: true)
     assert score("bnak", "Bank", [], fuzzy: true) == 6
+    # Letters of two and three bytes.
+    assert score("москваа", "Москва", [], fuzzy: true) == 6
+    assert score("東京地下鉄鉄", "東京地下鉄", [], fuzzy: true) == 6
+    refute score("москва", "Омск", [], fuzzy: true)
+  end
+
+  test "counts a word said twice once" do
+    assert score("paris paris parisian", "Parisian Lines") ==
+             score("paris parisian", "Parisian Lines")
+
+    assert Search.whole?(Search.words("baden baden"), Search.index("Baden-Baden"))
   end
 
   test "never takes one number for another" do

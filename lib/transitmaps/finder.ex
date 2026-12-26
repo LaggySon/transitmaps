@@ -10,6 +10,8 @@ defmodule Transitmaps.Finder do
   With the index off (in tests), each search builds them in the calling
   process, so the database sandbox applies.
 
+  Whoever shows results can `subscribe/0` to hear of rebuilt lists.
+
   A view is `[[west, south], [east, north]]`, or nil while the map hasn't
   said what it shows.
   """
@@ -23,6 +25,11 @@ defmodule Transitmaps.Finder do
 
   @refresh_ms :timer.hours(1)
   @lists [Stations, Lines]
+  @topic "search"
+
+  # Every word is looked for in tens of thousands of names, so a pasted text
+  # is searched for by its first few.
+  @max_words 10
 
   # Beyond this far from the middle of the view, a place isn't nearby.
   @nearby_km 150
@@ -54,6 +61,9 @@ defmodule Transitmaps.Finder do
 
   defp indexed?, do: Application.get_env(:transitmaps, :station_index, true)
 
+  @doc "Subscribes the caller to `:search_lists_changed`."
+  def subscribe, do: Phoenix.PubSub.subscribe(Transitmaps.PubSub, @topic)
+
   # -- searching ---------------------------------------------------------------
 
   @doc """
@@ -66,7 +76,7 @@ defmodule Transitmaps.Finder do
   close spellings.
   """
   def search(query, context) do
-    words = Search.words(query)
+    words = query |> Search.words() |> Enum.take(@max_words)
 
     case words |> Enum.join() |> String.length() do
       0 ->
@@ -243,12 +253,8 @@ defmodule Transitmaps.Finder do
   end
 
   defp not_on_map(view, feeds) do
-    on_map = MapSet.new(feeds, & &1.catalog_id)
-
     view
-    |> Catalog.covering(@covering + length(feeds))
-    |> Enum.reject(&MapSet.member?(on_map, &1.id))
-    |> Enum.take(@covering)
+    |> Catalog.covering(MapSet.new(feeds, & &1.catalog_id), @covering)
     |> Enum.map(&agency_result/1)
   end
 
@@ -320,24 +326,40 @@ defmodule Transitmaps.Finder do
   end
 
   def handle_info(:feeds_changed, state) do
+    # One rebuild does for every agency that landed during the last one.
+    drop_waiting(:feeds_changed)
     rebuild()
     {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  # One list failing leaves the other to be rebuilt.
-  defp rebuild, do: Enum.each(@lists, &rebuild/1)
+  defp drop_waiting(message) do
+    receive do
+      ^message -> drop_waiting(message)
+    after
+      0 -> :ok
+    end
+  end
 
-  # A changed :persistent_term makes every process scan for the old term,
-  # so an unchanged list is left alone.
+  # One list failing leaves the other to be rebuilt.
+  defp rebuild do
+    changed = Enum.map(@lists, &rebuild/1)
+
+    if Enum.any?(changed),
+      do: Phoenix.PubSub.local_broadcast(Transitmaps.PubSub, @topic, :search_lists_changed)
+  end
+
+  # Whether the list is another one now. A changed :persistent_term makes
+  # every process scan for the old term, so an unchanged list is left alone.
   defp rebuild(list) do
     built = list.build()
-
-    if built != :persistent_term.get({__MODULE__, list}, nil),
-      do: :persistent_term.put({__MODULE__, list}, built)
+    changed? = built != :persistent_term.get({__MODULE__, list}, nil)
+    if changed?, do: :persistent_term.put({__MODULE__, list}, built)
+    changed?
   rescue
     error ->
       Logger.warning("Search list of #{inspect(list)} not rebuilt: #{Exception.message(error)}")
+      false
   end
 end

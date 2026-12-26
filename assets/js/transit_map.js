@@ -392,6 +392,15 @@ const TransitMap = {
         renderWorldCopies: false,
         fadeDuration: 0,
         transformRequest: routeThroughProxy,
+        // The basemap brings its own credits; the cities the search finds have
+        // theirs here.
+        attributionControl: {
+          compact: true,
+          customAttribution: [
+            '<a href="https://maplibre.org/" target="_blank">MapLibre</a>',
+            'Cities: <a href="https://www.geonames.org/" target="_blank">GeoNames</a>',
+          ],
+        },
       })
     } catch (error) {
       this.showMapError(error)

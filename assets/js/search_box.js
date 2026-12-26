@@ -15,6 +15,11 @@ const SearchBox = {
       if (event.target.closest("[role=option], #search-clear")) event.preventDefault()
     })
     this.el.addEventListener("click", (event) => this.handleClick(event))
+    // What was pointed at belongs to the text before.
+    this.el.addEventListener("input", () => {
+      this.activeId = null
+      this.mark()
+    })
 
     // Focusing the box selects its text, so typing starts over. The mouse
     // button coming up would otherwise drop the selection again.
@@ -30,7 +35,7 @@ const SearchBox = {
     // Tabbing out of the column closes the results.
     this.el.addEventListener("focusout", (event) => {
       const next = event.relatedTarget
-      if (next && !this.el.contains(next) && this.open()) this.pushEvent("close-search", {})
+      if (next && !this.el.contains(next) && this.open()) this.close()
     })
 
     // A picked result takes focus off the field, so a phone's keyboard goes.
@@ -73,6 +78,16 @@ const SearchBox = {
     return Boolean(this.el.querySelector("#search-results"))
   },
 
+  // Typed text is searched for a moment later, and that moment may come after
+  // the results are closed: said along with it, it doesn't open them again.
+  close() {
+    this.pushEvent("close-search", this.typed())
+  },
+
+  typed() {
+    return {search: {query: this.input().value}}
+  },
+
   options() {
     return [...this.el.querySelectorAll(OPTIONS)]
   },
@@ -86,7 +101,7 @@ const SearchBox = {
       this.activeId = null
       // Giving the field focus opens the results, so it goes first.
       this.input().focus()
-      this.pushEvent("close-search", {})
+      this.close()
       return
     }
 
@@ -103,7 +118,7 @@ const SearchBox = {
       event.preventDefault()
       const active = this.open() && this.activeId && document.getElementById(this.activeId)
       if (active) active.click()
-      else this.pushEvent("search-first", {search: {query: this.input().value}})
+      else this.pushEvent("search-first", this.typed())
     }
   },
 
@@ -119,6 +134,9 @@ const SearchBox = {
   },
 
   move(step) {
+    // Results that are about to be replaced can't be pointed at.
+    if (this.el.querySelector("#search-results").dataset.query !== this.input().value) return
+
     const options = this.options()
     if (options.length === 0) return
 

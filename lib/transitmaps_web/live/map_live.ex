@@ -54,6 +54,9 @@ defmodule TransitmapsWeb.MapLive do
   }
   @visual_testing Mix.env() in [:dev, :test]
 
+  # No name is longer; the server searches no more than this of what it is sent.
+  @max_query 100
+
   # The visual suite mocks the GeoJSON API, so it draws one stand-in agency
   # covering the opening view instead of whatever the dev database holds.
   @visual_feeds [
@@ -70,7 +73,10 @@ defmodule TransitmapsWeb.MapLive do
   def mount(params, _session, socket) do
     visual_test? = params["visual_test"] == "1" and @visual_testing
 
-    if connected?(socket) and not visual_test?, do: Agencies.subscribe()
+    if connected?(socket) and not visual_test? do
+      Agencies.subscribe()
+      Finder.subscribe()
+    end
 
     feeds = if visual_test?, do: @visual_feeds, else: Agencies.list_feeds()
     packages = Agencies.packages()
@@ -91,6 +97,8 @@ defmodule TransitmapsWeb.MapLive do
      |> assign(:hidden, id_param(params["hide"]))
      |> assign(:search_form, search_form(""))
      |> assign(:search_open?, false)
+     # The last thing the box was used for was taking a result.
+     |> assign(:picked?, false)
      |> assign(:results, %{groups: [], close?: false})
      |> assign(:nearby, %{stations: {0, []}})
      |> assign(:packages, packages)
@@ -165,19 +173,29 @@ defmodule TransitmapsWeb.MapLive do
 
   def handle_event("open-search", _params, socket), do: {:noreply, open_search(socket)}
 
-  def handle_event("close-search", _params, socket) do
-    {:noreply, assign(socket, :search_open?, false)}
+  # The field's text comes along, as it may not have been searched for yet:
+  # when it is, it is no change that would open the results again.
+  def handle_event("close-search", %{"search" => %{"query" => query}}, socket) do
+    {:noreply, assign(socket, search_form: search_form(query), search_open?: false)}
   end
 
   # A closed box opens when its text changes to something, so that clearing
-  # the field or leaving it doesn't bring the results back.
+  # the field or leaving it doesn't bring the results back. Neither does text
+  # that was still on its way when a result was taken.
   def handle_event("search", %{"search" => %{"query" => query}}, socket) do
-    changed? = query != socket.assigns.search_form[:query].value
-    open? = socket.assigns.search_open? or (query != "" and changed?)
+    %{search_form: old, search_open?: open?, picked?: picked?} = socket.assigns
+    form = search_form(query)
+    typed? = form[:query].value not in ["", old[:query].value]
 
-    socket = assign(socket, :search_form, search_form(query))
+    socket = assign(socket, :search_form, form)
 
-    {:noreply, if(open?, do: open_search(socket), else: socket)}
+    {:noreply, if(open? or (typed? and not picked?), do: open_search(socket), else: socket)}
+  end
+
+  # After a lost connection the field still has its text, which is no reason
+  # to open the results.
+  def handle_event("recover-search", %{"search" => %{"query" => query}}, socket) do
+    {:noreply, assign(socket, :search_form, search_form(query))}
   end
 
   # Enter before an option is chosen takes the first result of exactly what
@@ -218,9 +236,11 @@ defmodule TransitmapsWeb.MapLive do
     {:noreply, assign(socket, :adding, nil)}
   end
 
-  # The only thing that queues a download.
+  # The only thing that queues a download, and only of what the dialog offers.
   def handle_event("confirm-add", _params, %{assigns: %{adding: %{} = adding}} = socket) do
-    case request(adding) do
+    %{feeds: feeds, imports: imports} = socket.assigns
+
+    case request(adding, wanted(adding.catalog_ids, feeds, imports)) do
       {:ok, feed_imports} ->
         imports = Map.new(feed_imports, &{&1.catalog_id, &1})
 
@@ -313,15 +333,23 @@ defmodule TransitmapsWeb.MapLive do
     {:noreply, if(socket.assigns.search_open?, do: open_search(socket), else: socket)}
   end
 
+  # The lists that search looks through follow a moment after an agency.
+  def handle_info(:search_lists_changed, socket) do
+    {:noreply, if(socket.assigns.search_open?, do: open_search(socket), else: socket)}
+  end
+
   # -- the search box ------------------------------------------------------------
 
-  defp search_form(query), do: to_form(%{"query" => query}, as: :search)
+  defp search_form(query),
+    do: to_form(%{"query" => String.slice(query, 0, @max_query)}, as: :search)
+
+  defp max_query, do: @max_query
 
   defp query(assigns), do: String.trim(assigns.search_form[:query].value)
 
   # Opens the results (and closes Filters), with what the box's text finds.
   defp open_search(socket) do
-    socket = assign(socket, menu_open?: false, search_open?: true)
+    socket = assign(socket, menu_open?: false, search_open?: true, picked?: false)
 
     case query(socket.assigns) do
       "" ->
@@ -409,7 +437,7 @@ defmodule TransitmapsWeb.MapLive do
   defp pick(socket, %{kind: :station, entry: station}) do
     socket
     |> picked()
-    |> reveal(station.categories, station.feeds)
+    |> reveal(station.served)
     |> push_event("show-station", %{
       lng: station.lon,
       lat: station.lat,
@@ -419,7 +447,7 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   defp pick(socket, %{kind: :line, entry: line}) do
-    socket = socket |> picked() |> reveal([line.category], [line.feed_id])
+    socket = socket |> picked() |> reveal([{line.feed_id, line.category}])
 
     case Lines.bounds(line) do
       nil ->
@@ -441,31 +469,38 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   defp picked(socket) do
-    socket |> assign(:search_open?, false) |> push_event("search-picked", %{})
+    socket |> assign(search_open?: false, picked?: true) |> push_event("search-picked", %{})
   end
 
-  # What was picked has to be visible: modes that are all off are switched
-  # on, and agencies that are all hidden are shown again.
-  defp reveal(socket, categories, feed_ids) do
+  # What was picked has to be visible. `served` says which agency runs which
+  # mode there, as `{feed_id, category}`: agencies that are all hidden are
+  # shown again, and when those on show run no mode that is on, their modes
+  # are switched on.
+  defp reveal(socket, served) do
     %{enabled: enabled, hidden: hidden} = socket.assigns
-    categories = Enum.filter(categories, &(&1 in @mode_ids))
+    served = Enum.filter(served, fn {_feed_id, category} -> category in @mode_ids end)
 
-    socket =
-      if categories != [] and not Enum.any?(categories, &MapSet.member?(enabled, &1)),
-        do: put_enabled(socket, Enum.into(categories, enabled)),
-        else: socket
+    {socket, shown} =
+      case Enum.reject(served, fn {feed_id, _category} -> MapSet.member?(hidden, feed_id) end) do
+        [] when served != [] ->
+          {put_hidden(socket, MapSet.reject(hidden, &List.keymember?(served, &1, 0))), served}
 
-    if feed_ids != [] and Enum.all?(feed_ids, &MapSet.member?(hidden, &1)),
-      do: put_hidden(socket, Enum.reduce(feed_ids, hidden, &MapSet.delete(&2, &1))),
-      else: socket
+        shown ->
+          {socket, shown}
+      end
+
+    modes = MapSet.new(shown, &elem(&1, 1))
+
+    if modes == MapSet.new() or not MapSet.disjoint?(modes, enabled),
+      do: socket,
+      else: put_enabled(socket, MapSet.union(enabled, modes))
   end
 
   defp show_feeds(socket, feeds, bounds) do
     socket =
       reveal(
         socket,
-        feeds |> Enum.flat_map(&Map.keys(&1.counts)) |> Enum.uniq(),
-        Enum.map(feeds, & &1.id)
+        for(feed <- feeds, category <- Map.keys(feed.counts), do: {feed.id, category})
       )
 
     # A catalog agency may say nothing about where it is.
@@ -517,13 +552,26 @@ defmodule TransitmapsWeb.MapLive do
     end
   end
 
-  defp request(%{kind: :agency, id: id}) do
+  # Those that are neither on the map nor on their way there.
+  defp wanted(catalog_ids, feeds, imports) do
+    on_map = MapSet.new(feeds, & &1.catalog_id)
+    Enum.reject(catalog_ids, &(MapSet.member?(on_map, &1) or in_flight?(imports[&1])))
+  end
+
+  # Another visitor may have added it while the dialog was open.
+  defp request(_adding, []), do: {:error, :nothing_left}
+
+  defp request(%{kind: :agency, id: id}, _wanted) do
     with {:ok, feed_import} <- Agencies.request(id), do: {:ok, [feed_import]}
   end
 
-  defp request(%{kind: :package, id: id}), do: Agencies.request_package(id)
+  defp request(%{kind: :package, id: id}, wanted), do: Agencies.request_package(id, wanted)
 
   defp request_error(_kind, :busy), do: "The download queue is full. Try again in a few minutes."
+
+  defp request_error(_kind, reason) when reason in [:on_map, :nothing_left],
+    do: "Another visitor has just added it."
+
   defp request_error(:agency, _reason), do: "This agency cannot be downloaded."
   defp request_error(:package, _reason), do: "This pack cannot be downloaded."
 
@@ -847,6 +895,7 @@ defmodule TransitmapsWeb.MapLive do
               class="tm-search-box"
               phx-change="search"
               phx-submit="search-first"
+              phx-auto-recover="recover-search"
             >
               <.input
                 field={@search_form[:query]}
@@ -866,6 +915,7 @@ defmodule TransitmapsWeb.MapLive do
                 autocorrect="off"
                 spellcheck="false"
                 enterkeyhint="search"
+                maxlength={max_query()}
                 class="tm-search"
               />
               <button
@@ -900,6 +950,7 @@ defmodule TransitmapsWeb.MapLive do
 
           <.search_results
             :if={@search_open?}
+            text={@search_form[:query].value}
             query={query(assigns)}
             results={@results}
             nearby={@nearby}
@@ -1185,6 +1236,7 @@ defmodule TransitmapsWeb.MapLive do
     """
   end
 
+  attr :text, :string, required: true, doc: "the field's text these results are for"
   attr :query, :string, required: true
   attr :results, :map, required: true
   attr :nearby, :map, required: true
@@ -1223,7 +1275,7 @@ defmodule TransitmapsWeb.MapLive do
       )
 
     ~H"""
-    <section id="search-results" aria-label="Search" class="tm-menu tm-results">
+    <section id="search-results" aria-label="Search" data-query={@text} class="tm-menu tm-results">
       <p :if={@query != "" and @results.close?} class="ui-hint tm-results-note">
         No exact match. Close spellings:
       </p>
@@ -1467,7 +1519,7 @@ defmodule TransitmapsWeb.MapLive do
   defp add_dialog(assigns) do
     %{adding: adding, feeds: feeds, imports: imports} = assigns
     progress = package_progress(adding, feeds, imports)
-    wanted = progress.total - progress.ready - progress.pending
+    wanted = length(wanted(adding.catalog_ids, feeds, imports))
 
     {title, action} =
       case {adding.kind, wanted} do

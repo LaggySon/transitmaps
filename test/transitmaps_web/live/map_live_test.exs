@@ -46,6 +46,10 @@ defmodule TransitmapsWeb.MapLiveTest do
 
   defp focus_search(view), do: view |> element("#search-input") |> render_focus()
 
+  # As the box's hook does, with what the field says.
+  defp close_search(view, text),
+    do: render_hook(view, "close-search", %{"search" => %{"query" => text}})
+
   defp pick(view, key), do: view |> element("#result-#{key}") |> render_click()
 
   defp station_key(view) do
@@ -88,8 +92,59 @@ defmodule TransitmapsWeb.MapLiveTest do
     refute has_element?(view, "#search-results")
 
     focus_search(view)
-    render_hook(view, "close-search", %{})
+    close_search(view, "")
     refute has_element?(view, "#search-results")
+  end
+
+  test "text still on its way when the results close doesn't open them again", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Escape comes before "nairobi" is searched for.
+    search(view, "nai")
+    close_search(view, "nairobi")
+    search(view, "nairobi")
+    refute has_element?(view, "#search-results")
+
+    # So does a click on a result, and the text after it is only kept.
+    focus_search(view)
+    view |> element("#search-group-city [role='option']", "Nairobi") |> render_click()
+    search(view, "nairobi k")
+    refute has_element?(view, "#search-results")
+    assert has_element?(view, "#search-input[value='nairobi k']")
+
+    # Once the box is used again, typing opens it.
+    focus_search(view)
+    close_search(view, "nairobi k")
+    search(view, "nairobi")
+    assert has_element?(view, "#search-results")
+  end
+
+  test "keeps the text over a lost connection, with the results closed", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#search-form[phx-auto-recover='recover-search']")
+
+    render_hook(view, "recover-search", %{"search" => %{"query" => "euston"}})
+    assert has_element?(view, "#search-input[value='euston']")
+    refute has_element?(view, "#search-results")
+  end
+
+  test "spaces alone are an empty box, and very long text is cut", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    search(view, "   ")
+    assert has_element?(view, "#search-results", "Loading the stations in view")
+    refute has_element?(view, "#search-clear")
+
+    render_hook(view, "search", %{"search" => %{"query" => String.duplicate("a ", 5_000)}})
+
+    [value] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#search-input")
+      |> LazyHTML.attribute("value")
+
+    assert String.length(value) == 100
   end
 
   test "clearing the box lists what is nearby again", %{conn: conn} do
@@ -120,8 +175,10 @@ defmodule TransitmapsWeb.MapLiveTest do
   describe "searching downloaded agencies" do
     @describetag :capture_log
 
-    alias Transitmaps.GtfsFixture
-    alias Transitmaps.Gtfs.Importer
+    import Ecto.Query, only: [from: 2]
+
+    alias Transitmaps.{GtfsFixture, Repo}
+    alias Transitmaps.Gtfs.{Feed, Importer, Stop}
 
     setup do
       GtfsFixture.write!("tmp/fixtures/tiny-gtfs.zip")
@@ -154,6 +211,54 @@ defmodule TransitmapsWeb.MapLiveTest do
       assert_push_event(view, "agencies-hidden", %{hidden: []})
       assert_push_event(view, "show-station", %{})
       assert has_element?(view, ~s{#transit-map[data-hidden='[]']})
+    end
+
+    test "picking a station leaves a hidden agency hidden when another is there", %{
+      conn: conn,
+      feed: feed
+    } do
+      trams = Repo.insert!(%Feed{name: "search-trams", label: "Trams"})
+
+      [station] = Repo.all(from s in Stop, where: s.feed_id == ^feed.id and s.name == "Station 2")
+
+      Repo.insert!(%Stop{
+        feed_id: trams.id,
+        stop_id: "t2",
+        name: "Station 2",
+        lon: station.lon,
+        lat: station.lat,
+        categories: ["tram"],
+        lines: []
+      })
+
+      # Trams are on, but nobody on show runs any there.
+      {:ok, view, _html} = live(conn, ~p"/?modes=tram&hide=#{trams.id}")
+      search(view, "station 2")
+      pick(view, station_key(view))
+
+      assert_push_event(view, "categories-changed", %{enabled: enabled})
+      assert Enum.sort(enabled) == ["rail", "tram"]
+      refute_push_event(view, "agencies-hidden", %{})
+    end
+
+    test "an open search finds the stations listed since", %{conn: conn, feed: feed} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "zzyzx")
+      assert has_element?(view, "#search-empty")
+
+      Repo.insert!(%Stop{
+        feed_id: feed.id,
+        stop_id: "late",
+        name: "Zzyzx",
+        lon: -0.2,
+        lat: 51.6,
+        categories: ["rail"],
+        lines: []
+      })
+
+      send(view.pid, :search_lists_changed)
+      assert has_element?(view, "#search-group-station [role='option']", "Zzyzx")
     end
 
     test "picking a line frames it", %{conn: conn} do
@@ -224,7 +329,8 @@ defmodule TransitmapsWeb.MapLiveTest do
       refute has_element?(view, "#add-dialog")
       refute Agencies.get_import("mdb-9001")
 
-      search(view, "tiny ")
+      # Closing the dialog gives the field its focus back.
+      focus_search(view)
       pick(view, "agency-mdb-9001")
       view |> element("#add-confirm", "Add agency") |> render_click()
       refute has_element?(view, "#add-dialog")
@@ -253,6 +359,25 @@ defmodule TransitmapsWeb.MapLiveTest do
 
       view |> element(notice <> " button[aria-label='Dismiss']") |> render_click()
       refute has_element?(view, "#download-notice")
+    end
+
+    test "adds nothing twice when another visitor was first", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      search(view, "tiny")
+      pick(view, "agency-mdb-9001")
+
+      {:ok, _import} = Agencies.request("mdb-9001")
+      Agencies.run_import("mdb-9001")
+
+      # The click was on its way when the dialog lost its button.
+      assert has_element?(view, "#add-dialog-title", "Nothing left to add")
+      refute has_element?(view, "#add-confirm")
+      render_hook(view, "confirm-add", %{})
+
+      assert has_element?(view, "#add-error", "Another visitor has just added it.")
+      refute has_element?(view, "#download-notice")
+      assert %{status: "ready"} = Agencies.get_import("mdb-9001")
     end
 
     test "says why a download failed, and offers to try again", %{conn: conn} do
@@ -321,6 +446,10 @@ defmodule TransitmapsWeb.MapLiveTest do
 
       assert has_element?(view, "#add-dialog-title", "Add 1 agency?")
       assert has_element?(view, "#add-members li", "On the map")
+
+      view |> element("#add-confirm", "Add 1 agency") |> render_click()
+      assert %{status: "queued"} = Agencies.get_import("mdb-2455")
+      assert %{status: "ready"} = Agencies.get_import("mdb-53")
     end
 
     test "lists the agencies in view, each of which can be hidden", %{conn: conn} do
@@ -354,7 +483,7 @@ defmodule TransitmapsWeb.MapLiveTest do
     assert has_element?(view, "#view-summary", "0 agencies")
 
     search(view, "victoria")
-    render_hook(view, "close-search", %{})
+    close_search(view, "victoria")
 
     view |> element("#empty-view-search") |> render_click()
     assert has_element?(view, "#search-results")

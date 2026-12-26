@@ -15,11 +15,6 @@ defmodule Transitmaps.Search do
 
   alias Transitmaps.StationNames
 
-  # Most text is plain ASCII, folded and split without the regular expressions
-  # the rest needs: they are compiled each time they are used, which tens of
-  # thousands of names would feel.
-  @separators for c <- 0..127, c not in ?a..?z and c not in ?0..?9, do: <<c>>
-
   # Spellings that mean the same to someone searching, beyond those that make
   # two station names one.
   @pairs [
@@ -48,18 +43,43 @@ defmodule Transitmaps.Search do
 
   @doc "Lowercase, without accents and apostrophes."
   def fold(text) do
-    if ascii?(text),
-      do: text |> String.downcase(:ascii) |> String.replace(["'", "`"], ""),
-      else: fold_accented(text)
+    if ascii?(text), do: fold_ascii(text, ""), else: fold_accented(text)
   end
+
+  # Most text is plain ASCII, folded and split letter by letter: tens of
+  # thousands of names would feel the patterns that the rest needs.
+  defp fold_ascii(<<c, rest::binary>>, folded) when c in ?A..?Z,
+    do: fold_ascii(rest, <<folded::binary, c + 32>>)
+
+  defp fold_ascii(<<c, rest::binary>>, folded) when c in [?', ?`], do: fold_ascii(rest, folded)
+
+  defp fold_ascii(<<c, rest::binary>>, folded), do: fold_ascii(rest, <<folded::binary, c>>)
+  defp fold_ascii("", folded), do: folded
 
   defp fold_accented(text) do
     text
     |> String.normalize(:nfd)
-    |> String.replace(~r/[\p{Mn}'’‘`´ʼ]/u, "")
+    |> String.replace(pattern(:marks), "")
     |> String.downcase()
     |> String.replace(Map.keys(@letters), &Map.fetch!(@letters, &1))
   end
+
+  # Written in the code, a regular expression would be compiled each time it
+  # is used.
+  defp pattern(name) do
+    case :persistent_term.get({__MODULE__, name}, nil) do
+      nil ->
+        pattern = compile(name)
+        :persistent_term.put({__MODULE__, name}, pattern)
+        pattern
+
+      pattern ->
+        pattern
+    end
+  end
+
+  defp compile(:marks), do: Regex.compile!("[\\p{Mn}'’‘`´ʼ]", "u")
+  defp compile(:between_words), do: Regex.compile!("[^\\p{L}\\p{N}]+", "u")
 
   defp ascii?(<<c, rest::binary>>) when c < 128, do: ascii?(rest)
   defp ascii?(rest), do: rest == ""
@@ -67,9 +87,18 @@ defmodule Transitmaps.Search do
   @doc "The words of a folded text."
   def split(folded) do
     if ascii?(folded),
-      do: :binary.split(folded, @separators, [:global, :trim_all]),
-      else: String.split(folded, ~r/[^\p{L}\p{N}]+/u, trim: true)
+      do: split_ascii(folded, "", []),
+      else: String.split(folded, pattern(:between_words), trim: true)
   end
+
+  defp split_ascii(<<c, rest::binary>>, word, words)
+       when c in ?a..?z or c in ?0..?9 or c in ?A..?Z,
+       do: split_ascii(rest, <<word::binary, c>>, words)
+
+  defp split_ascii("", "", words), do: Enum.reverse(words)
+  defp split_ascii("", word, words), do: Enum.reverse([word | words])
+  defp split_ascii(<<_, rest::binary>>, "", words), do: split_ascii(rest, "", words)
+  defp split_ascii(<<_, rest::binary>>, word, words), do: split_ascii(rest, "", [word | words])
 
   @doc """
   What a search needs to know about something, to keep alongside it: `name`
@@ -162,13 +191,15 @@ defmodule Transitmaps.Search do
         do: {score, entry}
   end
 
-  # The words ready to match: each with its compiled pattern, the edits a slip
-  # in it may take (none unless asked for, and never in a number: 42 St is not
-  # 43 St) and its letters.
+  # The words ready to match, one said twice only once: each with its compiled
+  # pattern, the edits a slip in it may take (none unless asked for, and never
+  # in a number: 42 St is not 43 St), its letters, and how many bytes the
+  # shortest name has that those edits can reach. An edit takes away a letter
+  # at most, which is up to four bytes outside ASCII.
   defp prepare(words, opts) do
     fuzzy? = Keyword.get(opts, :fuzzy, false)
 
-    for word <- words do
+    for word <- Enum.uniq(words) do
       length = String.length(word)
 
       allowed =
@@ -183,7 +214,8 @@ defmodule Transitmaps.Search do
         pattern: :binary.compile_pattern(word),
         length: length,
         allowed: allowed,
-        letters: letters(word)
+        letters: letters(word),
+        shortest: byte_size(word) - allowed * if(ascii?(word), do: 1, else: 4)
       }
     end
   end
@@ -234,14 +266,17 @@ defmodule Transitmaps.Search do
 
   defp slip_score(%{allowed: 0}, _names), do: nil
 
-  defp slip_score(%{word: word, length: length, allowed: allowed, letters: wanted}, names) do
+  defp slip_score(%{word: word, allowed: allowed, letters: wanted} = query, names) do
     # Each edit can bring in at most one letter a name doesn't have, which
     # rules out nearly every name before any edits are tried.
-    close = for {name, has} <- names, at_most?(wanted &&& bnot(has), allowed), do: name
+    close =
+      for {name, has} <- names,
+          byte_size(name) >= query.shortest and at_most?(wanted &&& bnot(has), allowed),
+          do: name
 
     cond do
       edits = fewest_edits(close, word, allowed, false) -> {5 + edits, true}
-      length < 5 -> nil
+      query.length < 5 -> nil
       edits = fewest_edits(close, word, allowed, true) -> {7 + edits, true}
       true -> nil
     end
@@ -255,15 +290,10 @@ defmodule Transitmaps.Search do
   defp at_most?(bits, count), do: at_most?(bits &&& bits - 1, count - 1)
 
   defp fewest_edits(names, word, allowed, start?) do
-    Enum.reduce(names, nil, fn name, best ->
-      # A much shorter name can't be it.
-      with true <- byte_size(name) >= byte_size(word) - allowed,
-           edits when edits != nil <- edits(word, name, allowed, start?) do
-        min(edits, best || edits)
-      else
-        _ -> best
-      end
-    end)
+    names
+    |> Enum.map(&edits(word, &1, allowed, start?))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.min(fn -> nil end)
   end
 
   # How many edits turn `a` into `b` (or into the start of `b`), or nil when

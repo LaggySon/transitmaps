@@ -41,7 +41,8 @@ test("joins King's Cross as three agencies name it", () => {
 
 test("keeps Waterloo East apart from Waterloo", () => {
   const merged = mergeColocatedStops([
-    stop("gb-rail", "London Waterloo East", [-0.1085, 51.5040], {words: "east london waterloo", core: "east waterloo"}),
+    // Nearer than it is, so that only its own agency's other name keeps it out.
+    stop("gb-rail", "London Waterloo East", [-0.1108, 51.5036], {words: "east london waterloo", core: "east waterloo"}),
     stop("gb-rail", "London Waterloo", [-0.1132, 51.5032], {words: "london waterloo", core: "waterloo"}),
     stop("tfl", "Waterloo", [-0.1134, 51.5035], {words: "waterloo"}),
   ])
@@ -68,10 +69,9 @@ test("calls Penn Station what most agencies call it", () => {
     stop("mta", "34 St-Penn Station", [-73.9911, 40.7506], {words: "34 penn st"}),
   ])
 
-  expect(namesOf(merged)).toContain("Penn Station")
-  expect(merged.filter((marker) => marker.properties.names.includes("New York Penn Station"))).toHaveLength(1)
-  // The subway's own station, which says more, is not swallowed by the name.
-  expect(merged.find((marker) => marker.properties.names.includes("34 St-Penn Station"))).toBeTruthy()
+  // The subway's own station says more than the others, and stays its own.
+  expect(namesOf(merged)).toEqual(["34 St-Penn Station", "Penn Station"])
+  expect(merged.find((marker) => marker.properties.name === "Penn Station").properties.names).toHaveLength(3)
 })
 
 test("reaches as far north and south as east and west, wherever it is", () => {
@@ -108,6 +108,49 @@ test("combines a marker's departures and lines without repeats", () => {
   expect(marker.properties.lines.map((line) => line.name)).toEqual(["Jubilee", "Northern"])
   expect(marker.properties.ids).toEqual([1, 2, 3])
   expect(marker.properties.interchange).toBe(2)
+})
+
+// National Rail has the Elizabeth line and the Weaver as operators of one
+// line each, the latter in a colour of its own.
+const railLine = (name, agency, color, more = {}) => ({name, agency, category: "rail", color, key: `${name}|${agency}`, ...more})
+const liverpoolStreet = (feed, lines) => {
+  const made = stop(feed, "Liverpool Street", [-0.0823, 51.5178], {words: "liverpool st"})
+  made.feature.properties.lines = lines
+  return made
+}
+
+test("lists a line that another agency has as an operator once", () => {
+  const tfl = liverpoolStreet("tfl", [
+    railLine("Elizabeth line", "Transport for London", "#6950A1"),
+    railLine("Weaver", "Transport for London", "#9B0058"),
+    railLine("1", "Transport for London", "#112233"),
+  ])
+  const rail = liverpoolStreet("gb-rail", [
+    railLine("Weaver", "Weaver", "#AD4F7C"),
+    railLine("Elizabeth line", "Elizabeth line", "#6950A1"),
+    railLine("1", "Greater Anglia", "#112233"),
+  ])
+
+  for (const entries of [[tfl, rail], [rail, tfl]]) {
+    const [marker] = mergeColocatedStops(entries)
+    const lines = marker.properties.lines.map(({name, agency}) => `${name}, ${agency}`).sort()
+    expect(lines).toEqual([
+      "1, Greater Anglia",
+      "1, Transport for London",
+      "Elizabeth line, Transport for London",
+      "Weaver, Transport for London",
+    ])
+    expect(marker.properties.interchange).toBe(4)
+  }
+})
+
+test("lists such a line as the operator has it where only that is drawn", () => {
+  const [marker] = mergeColocatedStops([
+    liverpoolStreet("tfl", [railLine("Weaver", "Transport for London", "#9B0058", {drawn: false})]),
+    liverpoolStreet("gb-rail", [railLine("Weaver", "Weaver", "#AD4F7C")]),
+  ])
+
+  expect(marker.properties.lines.map(({agency}) => agency)).toEqual(["Weaver"])
 })
 
 test("joins stops served without name words by equal names only", () => {

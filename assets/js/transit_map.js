@@ -12,7 +12,7 @@ import {
 import {DARK_LINE, fadedLineColor, readPalette, watchColorScheme, withAlpha} from "./map_palette"
 import {NearbyPhotos, nearbyPhotosHtml} from "./nearby_photos"
 import {DepartureBoard} from "./station_departures"
-import {STATION_MERGE_KM, departureIds, kmScale, lineKey, mergeColocatedStops, pickStation} from "./station_merge"
+import {STATION_MERGE_KM, departureIds, kmScale, lineKey, listOf, mergeColocatedStops, pickStation} from "./station_merge"
 
 const TILE_UPSTREAM = "https://tiles.openfreemap.org"
 const tileProxyUrl = (path) => `${location.origin}/tiles${path}`
@@ -962,10 +962,10 @@ const TransitMap = {
   },
 
   // Opens the searched-for station's details once it is drawn: the station
-  // of that name near where the search placed it. Another nearby station
-  // only stands in once nothing more is loading. If the view has finished
-  // loading without either (its agency or mode is switched off), the details
-  // say only its name.
+  // of that name near where the search placed it, with whatever has loaded of
+  // it (updateOpenStation adds the rest). Another nearby station only stands
+  // in once nothing more is loading. If the view has finished loading without
+  // either (its agency or mode is switched off), the details say only its name.
   openPendingStation(settled = false) {
     const pending = this.pendingStation
     if (!pending || this.map.isMoving() || this.map.getZoom() < STOPS_MIN_ZOOM) return
@@ -985,6 +985,32 @@ const TransitMap = {
           `<p class="tm-popup-empty">No lines to show here. Its agency or mode may be switched off in Filters.</p></div>`
       )
     }
+  },
+
+  // A station can be opened while some of its agencies are still loading.
+  // Once its marker stands for more of them, so do its details, unless the
+  // visitor has moved them, picked a line or opened a departure meanwhile.
+  updateOpenStation() {
+    const open = this.openStation
+    const found = open && pickStation(this.stationFeatures || [], open)
+    if (!found?.named) return
+
+    const props = found.feature.properties
+    const ids = departureIds(props)
+    if (ids.length <= open.ids.length && listOf(props.lines).length <= open.lines) return
+
+    if (this.departureBoard) this.departureBoard.ids = ids
+    if (this.popupPin || this.focus || this.departureBoard?.serviceView) return
+
+    const element = this.popupElement()
+    const tab = element.querySelector("[role='tab'][aria-selected='true']")?.id
+    const focused = element.contains(document.activeElement)
+    const [lng, lat] = found.feature.geometry.coordinates
+    this.openStationPopup({lng, lat}, props)
+
+    const sameTab = tab && this.popupElement().querySelector(`#${tab}`)
+    if (sameTab?.getAttribute("aria-selected") === "false") sameTab.click()
+    if (focused) sameTab?.focus()
   },
 
   // What the view needs: each drawn agency's enabled modes, as lines at the
@@ -1116,6 +1142,7 @@ const TransitMap = {
 
     MODE_ORDER.forEach((cat) => (this.enabled.has(cat) ? this.setCategoryVisibility(cat) : this.hideCategory(cat)))
     this.openPendingStation()
+    this.updateOpenStation()
     this.applyFocus()
   },
 
@@ -1713,6 +1740,14 @@ const TransitMap = {
   openStationPopup(lngLat, props) {
     const ids = departureIds(props)
     this.openPopup(lngLat, this.stationPopupHtml(props, ids.length > 0, lngLat), () => this.clearFocus())
+    this.openStation = {
+      lng: lngLat.lng,
+      lat: lngLat.lat,
+      name: props.name,
+      names: listOf(props.names),
+      ids,
+      lines: listOf(props.lines).length,
+    }
     this.bindRouteBadges()
     this.bindStationTabs()
     // With departures, the photos have a tab of their own and wait for it.
@@ -1762,7 +1797,7 @@ const TransitMap = {
   },
 
   stationPopupHtml(props, withDepartures = false, lngLat = null) {
-    const lines = typeof props.lines === "string" ? JSON.parse(props.lines) : props.lines || []
+    const lines = listOf(props.lines)
     const fallback = this.stationFallbackCategory(props)
     const groups = this.stationModeGroups(lines, fallback)
     const lineTotal = groups.reduce((sum, group) => sum + group.lines.length, 0)
@@ -1790,13 +1825,17 @@ const TransitMap = {
               `<span class="tm-popup-count ui-mono">${group.lines.length}</span>` +
               `</header>` +
               `<div class="tm-popup-lines">${group.lines
-                .map(
-                  (line) =>
+                .map((line) => {
+                  const mark =
+                    this.swatchHtml(line.color) + `<span class="ui-truncate">${this.escapeHtml(line.label)}</span>`
+                  // A line the map has no path for can't be picked.
+                  if (!line.route) return `<span class="ui-chip">${mark}</span>`
+                  return (
                     `<button type="button" class="ui-chip" aria-pressed="false"` +
                     ` data-focus-route="${this.escapeHtml(JSON.stringify(line.route))}"` +
-                    ` title="Show the ${this.escapeHtml(line.label)} line on the map">` +
-                    `${this.swatchHtml(line.color)}<span class="ui-truncate">${this.escapeHtml(line.label)}</span></button>`
-                )
+                    ` title="Show the ${this.escapeHtml(line.label)} line on the map">${mark}</button>`
+                  )
+                })
                 .join("")}</div>` +
               `</section>`
             )
@@ -2026,6 +2065,7 @@ const TransitMap = {
     if (this.popupPinHandler) this.map.off("move", this.popupPinHandler)
     this.popupPinHandler = null
     this.popupPin = null
+    this.openStation = null
     delete this.el.dataset.popupMoved
 
     const panel = this.el.querySelector("[data-map-detail]")
@@ -2085,10 +2125,10 @@ const TransitMap = {
       const agency = line.agency && line.agency !== label ? line.agency : null
       const group = groups.get(category) || {category, lines: [], seen: new Set()}
 
-      const key = `${label}::${agency || ""}`
-      if (group.seen.has(key)) return
-      group.seen.add(key)
-      group.lines.push({label, agency, color: line.color, route: {category, agency: line.agency ?? null, name: line.name ?? null, color: line.color ?? null}})
+      if (group.seen.has(lineKey(line))) return
+      group.seen.add(lineKey(line))
+      const route = {category, agency: line.agency ?? null, name: line.name ?? null, color: line.color ?? null}
+      group.lines.push({label, agency, color: line.color, route: line.drawn === false ? null : route})
       groups.set(category, group)
     })
 

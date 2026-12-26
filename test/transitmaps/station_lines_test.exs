@@ -92,7 +92,7 @@ defmodule Transitmaps.StationLinesTest do
     assert [%{properties: %{lines: [line]}}] =
              Gtfs.stop_feature_collection(["metro"], feed.id).features
 
-    assert %{name: "7", agency: "Acme", category: "metro", color: "#112233"} = line
+    assert %{name: "7", agency: "Acme", category: "metro", color: "#112233", drawn: false} = line
   end
 
   defp lines_at_first_station(feed) do

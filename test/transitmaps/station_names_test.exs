@@ -16,7 +16,15 @@ defmodule Transitmaps.StationNamesTest do
           {"Yonkers Amtrak Station", "Yonkers"},
           {"HOBOKEN TERMINAL LIGHT RAIL STATION", "HOBOKEN"},
           {"SECAUCUS UPPER LEVEL", "SECAUCUS LOWER LEVEL"},
-          {"Alexanderplatz Bhf (Berlin)", "S+U Alexanderplatz (Berlin)"}
+          {"Wernigerode Drängetal Gleis 1", "Wernigerode Drängetal Gleis 2"},
+          {"Alexanderplatz Bhf (Berlin)", "S+U Alexanderplatz (Berlin)"},
+          {"S.Nazzaro", "S. Nazzaro"},
+          {"Venezia Santa Lucia", "Venezia S. Lucia"},
+          {"U.S. Capitol", "US Capitol"},
+          {"Sainte-Cécile-d'Andorge", "Ste-Cécile-d'Andorge"},
+          {"München Ostbahnhof", "Muenchen Ost"},
+          {"St.Poelten Hbf", "St. Pölten Hauptbahnhof"},
+          {"Praha hl.n.", "Praha hlavní nádraží"}
         ] do
       test "#{a} is #{b}" do
         assert StationNames.same?(unquote(a), unquote(b))
@@ -29,7 +37,8 @@ defmodule Transitmaps.StationNamesTest do
           {"Bank", "Cannon Street"},
           {"Bank", "Monument"},
           {"Queens Plaza", "Queensboro Plaza"},
-          {"Heathrow Terminal 4", "Heathrow Terminal 5"}
+          {"Heathrow Terminal 4", "Heathrow Terminal 5"},
+          {"14 St", "23 St"}
         ] do
       test "#{a} stays apart from #{b}" do
         refute StationNames.same?(unquote(a), unquote(b))
@@ -74,6 +83,29 @@ defmodule Transitmaps.StationNamesTest do
                "Pennsauken Transit Center"
 
       assert StationNames.display("SECAUCUS LOWER LEVEL") == "Secaucus"
+      assert StationNames.display("Wernigerode Drängetal Gleis 1") == "Wernigerode Drängetal"
+
+      assert StationNames.display("Immenhausen Bahnhof, Bereich Gleis 7/8") ==
+               "Immenhausen Bahnhof"
+
+      assert StationNames.display("Heathrow Terminal 4") == "Heathrow Terminal 4"
+    end
+
+    test "says a town once" do
+      assert StationNames.display("Elend Elend Gleis 2") == "Elend"
+      assert StationNames.display("Büchen, Büchen") == "Büchen"
+
+      assert StationNames.display("Wernigerode Wernigerode Westerntor Gleis 1") ==
+               "Wernigerode Westerntor"
+
+      assert StationNames.display("Baden Baden-Oos") == "Baden Baden-Oos"
+      assert StationNames.display("Wagga Wagga") == "Wagga Wagga"
+      assert StationNames.display("Woy Woy") == "Woy Woy"
+    end
+
+    test "drops a note that was cut off" do
+      assert StationNames.display("Northumberland Park (Tyne & Wear") == "Northumberland Park"
+      assert StationNames.display("Newark (Delaware)") == "Newark (Delaware)"
     end
 
     test "drops Amtrak's own name" do

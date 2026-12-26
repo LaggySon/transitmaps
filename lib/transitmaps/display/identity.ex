@@ -28,27 +28,51 @@ defmodule Transitmaps.Display.Identity do
 
   @doc """
   Which drawn line each of `routes` is part of, as
-  `%{name, agency, category, color}`, looked up by `line_index_key/1` of the
-  entry a station stores for the route.
+  `%{name, agency, category, color}`, to look a station's stored line entries
+  up in with `drawn_line/2`.
   """
   def line_index(routes) do
-    for {category, agency, color, group} <- groups(routes),
-        name = line_name(category, agency, group),
-        route <- group,
-        into: %{} do
-      drawn = %{name: name, agency: agency, category: category, color: color}
-      {line_index_key(stored_entry(route)), drawn}
-    end
+    entries =
+      for {category, agency, color, group} <- groups(routes),
+          name = line_name(category, agency, group),
+          drawn = %{name: name, agency: agency, category: category, color: color},
+          key <- Enum.flat_map(group, &index_keys/1),
+          uniq: true,
+          do: {key, drawn}
+
+    # An entry that could be either of two lines says neither.
+    for {key, [drawn]} <- Enum.group_by(entries, &elem(&1, 0), &elem(&1, 1)),
+        into: %{},
+        do: {key, drawn}
   end
 
-  @doc "The `line_index/1` key of a station's stored line entry."
-  def line_index_key(%{name: name, agency: agency, category: category, color: color}),
-    do: {category, agency, name, color}
+  @doc """
+  The drawn line that a station's stored line entry is part of, or nil. A
+  brand-coloured operator is one line, so its routes without a path are part
+  of it too, where any of its others is drawn.
+  """
+  def drawn_line(line_index, %{agency: agency, category: category} = entry) do
+    line_index[{category, agency, entry.name, entry.color}] ||
+      if(brand_color(agency, category), do: line_index[{category, agency}])
+  end
 
-  # The entry `Gtfs.Importer` stores on a station for one of its routes.
-  defp stored_entry(route) do
+  defp index_keys(route) do
+    %{agency: agency, category: category, color: color, name: name} = station_entry(route)
+    operator = if brand_color(agency, category), do: [{category, agency}], else: []
+
+    # Stations stored before codes gave way to long names have the code.
+    names = Enum.reject([name, route.short_name], &is_nil/1)
+    for(name <- names, do: {category, agency, name, color}) ++ operator
+  end
+
+  @doc """
+  What a station stores for one of its routes. The name is the route's short
+  name, or its long name where the short one is missing or is a code, which
+  several lines can share.
+  """
+  def station_entry(route) do
     %{
-      name: route.short_name || route.long_name || route.route_id,
+      name: display_short_name(route) || route.long_name || route.short_name || route.route_id,
       agency: route.agency_name,
       category: route.category,
       color: route.color || RouteTypes.default_color(route.category)

@@ -1343,8 +1343,10 @@ const TransitMap = {
       // A line named by the address may be somewhere else altogether: the
       // server knows where, and the map goes there as for a search.
       if (fromAddress) {
+        const request = this.panelRequest
         this.pushEvent("line-bounds", {category, agency, name, color}, ({bounds}) => {
-          if (bounds && !this.current) this.showLine({category, agency, name, color, bounds})
+          // Gone back, or something else opened, while it was looked for.
+          if (bounds && request === this.panelRequest) this.showLine({category, agency, name, color, bounds})
         })
       } else {
         this.current = null
@@ -2247,13 +2249,16 @@ const TransitMap = {
     const [kx, ky] = kmScale(lat)
     const [dx, dy] = [FIND_STATION_KM / kx, FIND_STATION_KM / ky]
     const box = [lng - dx, lat - dy, lng + dx, lat + dy]
+    const cells = cellsFor("stops", box, [box.slice(0, 2), box.slice(2)])
 
     const keys = this.feeds
-      .filter(({bounds: [[w, s], [e, n]]}) => lng >= w && lng <= e && lat >= s && lat <= n)
+      // Up to the box and not the point: an agency's area can end just short
+      // of its last station.
+      .filter(({bounds: [[w, s], [e, n]]}) => w <= box[2] && e >= box[0] && s <= box[3] && n >= box[1])
       .flatMap((feed) =>
         MODE_ORDER.filter((cat) => STATION_MODES.includes(cat) || this.enabled.has(cat))
           .filter((cat) => !feed.counts || (feed.counts[cat] || 0) > 0)
-          .flatMap((cat) => cellsFor("stops", box, feed.bounds).map((cell) => `${feed.id}:${cat}:stops:${cell}`))
+          .flatMap((cat) => cells.map((cell) => `${feed.id}:${cat}:stops:${cell}`))
       )
 
     const loads = await Promise.allSettled(keys.map((key) => this.loadFeed(key)))
@@ -2672,13 +2677,11 @@ const TransitMap = {
   },
 
   restoreNothing() {
-    this.pendingLine = null
     const panel = this.panelElement()
-    if (!panel) return
-
-    const inside = panel.contains(document.activeElement) || document.activeElement === document.body
+    const inside = panel?.contains(document.activeElement) || document.activeElement === document.body
+    // Also with no panel yet: a line picked in the search waits for its track.
     this.closePanel()
-    if (inside) this.giveFocusBack()
+    if (panel && inside) this.giveFocusBack()
   },
 
   restoreStation({station, train, tab}, {focus}) {
@@ -2716,7 +2719,8 @@ const TransitMap = {
     // A page opened without a view of its own goes to the line.
     const fit = this.loadedWithHash || this.popped ? "if-outside" : "always"
     this.pendingLine = {...line, fromAddress: true, options: {history: "replace", fit, focus}}
-    if (this.styleReady) this.openPendingLine()
+    // Opens it from what is loaded, or once the view is known not to have it.
+    if (this.styleReady) this.syncLayers()
   },
 
   narrow() {

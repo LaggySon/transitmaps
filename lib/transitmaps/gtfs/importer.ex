@@ -991,6 +991,8 @@ defmodule Transitmaps.Gtfs.Importer do
     route_rows
     |> Enum.flat_map(fn
       %{geometry: %{coordinates: lines}} -> lines
+      # TfL's come as they are stored.
+      %{geometry: %{"coordinates" => lines}} -> lines
       _route -> []
     end)
     |> Enum.reduce(%{}, fn packed, box ->

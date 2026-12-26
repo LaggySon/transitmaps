@@ -71,6 +71,26 @@ test.describe("coming back", () => {
     expect(lat).toBeCloseTo(48.85, 1)
     expect(lng).toBeCloseTo(2.35, 1)
   })
+
+  // A link takes the map elsewhere, and so does a train's run: neither is a
+  // place the visitor went to.
+  test("opens there also after a look at a station from a link", async ({page}) => {
+    await openFirstVisit(page)
+    await setMapZoom(page, 9, [2.35, 48.85])
+    await page.waitForFunction(() => localStorage.getItem("transitmaps:view") !== null)
+    const kept = await page.evaluate(() => localStorage.getItem("transitmaps:view"))
+
+    await page.goto("/?station=51.50720,-0.12760,London+Central")
+    const panel = page.locator("[data-map-detail]")
+    await panel.locator("[data-service]").first().click()
+    await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "service")
+    // Longer than views wait to be kept.
+    await page.waitForTimeout(1200)
+    expect(await page.evaluate(() => localStorage.getItem("transitmaps:view"))).toBe(kept)
+
+    await page.locator("#map-zoom-out").click()
+    await page.waitForFunction((kept) => localStorage.getItem("transitmaps:view") !== kept, kept)
+  })
 })
 
 test("an address that names a view wins over the last view", async ({page}) => {

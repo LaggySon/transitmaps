@@ -5,7 +5,7 @@ import {boundsForTimeZone} from "./time_zone_views"
 // @opening_view).
 export const DEFAULT_VIEW = {center: [-2.0, 53.8], zoom: 5.5}
 
-// The last view this browser left, as "zoom/lat/lng" (MapLibre's own hash
+// The last view chosen in this browser, as "zoom/lat/lng" (MapLibre's own hash
 // format, without the bearing and pitch the map never sets).
 const STORAGE_KEY = "transitmaps:view"
 const SAVE_INTERVAL = 1000
@@ -29,18 +29,22 @@ export const startView = () => {
 }
 
 // Keeps the view as the map settles, at most once a second, so a visitor who
-// comes back finds the same place. Browsers that refuse storage (private
-// windows) just don't remember it.
-export const rememberView = (map) => {
+// comes back finds the same place. `chosenView` gives the `{center, zoom}` to
+// keep, or null for none. Browsers that refuse storage (private windows) just
+// don't remember it.
+export const rememberView = (map, chosenView) => {
   if (inVisualTest()) return
 
   let last = 0
   let timer = null
   const save = () => {
+    const view = chosenView()
+    if (!view) return
+
     last = Date.now()
-    const {lat, lng} = map.getCenter()
+    const {lat, lng} = view.center
     try {
-      localStorage.setItem(STORAGE_KEY, `${map.getZoom().toFixed(2)}/${lat.toFixed(5)}/${lng.toFixed(5)}`)
+      localStorage.setItem(STORAGE_KEY, `${view.zoom.toFixed(2)}/${lat.toFixed(5)}/${lng.toFixed(5)}`)
     } catch {
       // Storage is unavailable; the view is simply not kept.
     }

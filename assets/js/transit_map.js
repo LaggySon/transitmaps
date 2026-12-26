@@ -420,7 +420,7 @@ const TransitMap = {
       this.showMapError(error)
       return
     }
-    rememberView(this.map)
+    rememberView(this.map, () => this.chosenView())
 
     this.map.on("error", (event) => {
       console.error("MapLibre error:", event.error)
@@ -828,6 +828,13 @@ const TransitMap = {
   forgetView() {
     this.keptView = null
     this.viewChoices++
+  },
+
+  // The view to come back to on the next visit: the one the visitor chose, and
+  // not where a link, a line or a train's run took the map.
+  chosenView() {
+    if (this.viewChoices === 0) return null
+    return this.keptView || {center: this.map.getCenter(), zoom: this.map.getZoom()}
   },
 
   destroyed() {

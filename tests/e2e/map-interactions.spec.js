@@ -51,6 +51,17 @@ test("toggles map details and transit layers", async ({page}) => {
   await expect(metro).toHaveAttribute("aria-checked", "false")
 })
 
+// The notice goes with what it says, and its button had the focus.
+test("the focus moves on when Show transit has done its work", async ({page}) => {
+  await page.goto("/?visual_test=1&modes=")
+  const show = page.locator("#nothing-shown-show")
+  await expect(show).toBeVisible({timeout: 60_000})
+  await show.focus()
+  await page.keyboard.press("Enter")
+  await expect(show).toHaveCount(0)
+  await expect(page.locator("#map-menu-button")).toBeFocused()
+})
+
 test("toggles place categories without disturbing the map", async ({page}) => {
   await page.locator("#map-menu-button").click()
 

@@ -40,8 +40,9 @@ defmodule Transitmaps.Realtime do
 
   # Agencies whose live trip ids are the tail of the timetable's: the NYC
   # Subway's timetable says "AFA25GEN-1092-Weekday-00_000600_1..S03R" for
-  # the train its live feed calls "000600_1..S03R". Off its planned path that
-  # is "000600_1..S03X008", and before its path is set, "000600_1..S".
+  # the train its live feed calls "000600_1..S03R", or "000600_1..S03X008" when
+  # it runs another path than planned. Until its path is set it is
+  # "000600_1..S", which another trip can share; it keeps to the timetable then.
   @trip_id_tails ~w(mdb-516)
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -161,38 +162,20 @@ defmodule Transitmaps.Realtime do
   # Each trip's updates (one per day it runs, in a feed that files several),
   # read from the binary they were indexed as.
   defp pick(feed, trip_ids, lookup) do
-    trip_ids = Enum.uniq(trip_ids)
-
     find =
       if Agencies.catalog_id(feed) in @trip_id_tails,
-        do: by_tail(trip_ids, lookup),
+        do: &by_tail(&1, lookup),
         else: lookup
 
-    for trip_id <- trip_ids, [_ | _] = found <- [find.(trip_id)], into: %{} do
+    for trip_id <- Enum.uniq(trip_ids), [_ | _] = found <- [find.(trip_id)], into: %{} do
       {trip_id, Enum.map(found, fn {_start_date, update} -> GtfsRt.trip_update(update) end)}
     end
   end
 
-  # The lookup for ids of which the live ones are the tail. A train whose path
-  # isn't set goes by when it starts, its line and its direction. Where two of
-  # the timetable's trips share those, it is given to neither.
-  defp by_tail(trip_ids, lookup) do
-    alike = Enum.frequencies_by(trip_ids, &(&1 |> tail() |> without_path()))
-
-    fn trip_id ->
-      tail = tail(trip_id)
-      start = without_path(tail)
-
-      with [] <- lookup.(tail),
-           [] <- lookup.({:planned, tail}),
-           do: if(alike[start] == 1, do: lookup.(start), else: [])
-    end
+  defp by_tail(trip_id, lookup) do
+    tail = trip_id |> String.split("_", parts: 2) |> List.last()
+    with [] <- lookup.(tail), do: lookup.({:planned, tail})
   end
-
-  defp tail(trip_id), do: trip_id |> String.split("_", parts: 2) |> List.last()
-
-  # "000600_1..S03R" as "000600_1..S".
-  defp without_path(tail), do: binary_part(tail, 0, max(byte_size(tail) - 3, 0))
 
   # Every URL an agency publishes (the NYC Subway splits its lines across
   # eight), as one index. One failing doesn't hide the others.

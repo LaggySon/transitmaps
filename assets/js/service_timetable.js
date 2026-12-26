@@ -189,15 +189,22 @@ export class ServiceTimetable {
     if (this.pendingStop) this.selectStop(this.pendingStop)
   }
 
+  // When the list has the train at a stop. As on the board, that is when a
+  // turn-up train will be there, and the timetable's time for any other.
+  shownTime(call) {
+    return this.result.turn_up ? call.time : call.scheduled
+  }
+
   headHtml() {
     const {line = {}, destination, live, updated_at: updatedAt, timezone, cancelled, calls} = this.result
     const now = serverNow(this.clockOffset)
     // The run's day is the one its first stop is on there.
-    const first = calls.find((call) => call.scheduled)
+    const first = calls.find((call) => this.shownTime(call))
     const zone = first?.timezone || timezone
+    const starts = first && new Date(this.shownTime(first) * 1000)
     const day =
-      first && dayKey(zone).format(new Date(first.scheduled * 1000)) !== dayKey(zone).format(new Date(now * 1000))
-        ? `<span class="ui-sep">·</span><span>${escapeHtml(dayFormat(zone).format(new Date(first.scheduled * 1000)))}</span>`
+      starts && dayKey(zone).format(starts) !== dayKey(zone).format(new Date(now * 1000))
+        ? `<span class="ui-sep">·</span><span>${escapeHtml(dayFormat(zone).format(starts))}</span>`
         : ""
     const age = live === "live" && updatedAt ? `<span class="tm-departure-line">${liveAgeHtml(updatedAt, now)}</span>` : ""
 
@@ -229,9 +236,10 @@ export class ServiceTimetable {
       `</li>`
 
     // A stop without a time goes by the one before it.
-    let time = calls.find((call) => call.scheduled)?.scheduled ?? serverNow(this.clockOffset)
-    const clocks = calls.map((call) => {
-      time = call.scheduled ?? time
+    const times = calls.map((call) => this.shownTime(call))
+    let time = times.find(Boolean) ?? serverNow(this.clockOffset)
+    const clocks = calls.map((call, index) => {
+      time = times[index] ?? time
       const [zone, at] = [call.timezone || timezone, new Date(time * 1000)]
       return {zone, at, offset: utcOffset(zone, at)}
     })
@@ -254,21 +262,21 @@ export class ServiceTimetable {
       const state = DEPARTURE_STATES[call.status] || DEPARTURE_STATES.scheduled
       const format = (seconds) => (seconds ? clock.format(new Date(seconds * 1000)) : "—")
       const context = {now, live: live === "live", expected: format(call.time)}
-      // As on the board, a turn-up train's times are when it will be there and
-      // any other's the timetable's.
-      const shown = turnUp ? context.expected : format(call.scheduled)
+      const time = this.shownTime(call)
+      const shown = format(time)
       const here = call.station != null && this.here.has(call.station)
       // A stop with no time can still be behind the train (a TfL run says so).
       const passed = call.status !== "cancelled" && (call.passed === true || (call.time != null && call.time + PASSED_AFTER_S < now))
       // Once the train has been, its wait is over and a missing live time is
-      // no news.
-      const over = passed && (call.status === "live" || call.status === "scheduled")
-      const word = over ? "" : turnUp && call.status !== "live" ? state.wait(call, context) : state.word(call, context)
+      // no news. Nor is it where there is no time at all.
+      const silent = (passed || !time) && (call.status === "live" || call.status === "scheduled")
+      const word = silent ? "" : turnUp && call.status !== "live" ? state.wait(call, context) : state.word(call, context)
       const spoken = state.spoken?.(call, context)
 
-      // A long stop shows when it arrives as well as when it leaves.
+      // A long stop shows when it arrives as well as when it leaves, by the
+      // timetable as the rest of the list.
       const arrives =
-        index > 0 && index < last && call.arrival && call.departure && call.departure - call.arrival >= 60
+        !turnUp && index > 0 && index < last && call.arrival && call.departure && call.departure - call.arrival >= 60
           ? `arr. ${clock.format(new Date(call.arrival * 1000))}`
           : null
       const only =

@@ -173,16 +173,16 @@ defmodule Transitmaps.DeparturesTest do
     test "lists trains that arrive together once, and a slower one beside them", %{tmp_dir: dir} do
       stops =
         trains!(dir, 2, [
-          [{"ST1", "08:01:00"}, {"ST3", "09:10:00"}],
-          [{"ST2", "07:20:00"}, {"ST1", "08:01:00"}, {"ST3", "09:10:00"}],
-          [{"ST1", "08:01:00"}, {"ST3", "09:40:00"}]
+          [{"ST1", "08:01:00"}, {"ST3", "09:14:00"}],
+          [{"ST1", "08:01:00"}, {"ST3", "09:18:00"}],
+          [{"ST2", "07:20:00"}, {"ST1", "08:01:00"}, {"ST3", "09:10:00"}]
         ])
 
       assert %{departures: [one, two, tomorrow]} =
                Departures.list([stops["ST1"]], now: @now, limit: 3)
 
       assert one.time == two.time
-      assert "T3" in [one.service.trip, two.service.trip]
+      assert "T2" in [one.service.trip, two.service.trip]
       assert tomorrow.time == one.time + 24 * 3600
     end
 
@@ -366,14 +366,15 @@ defmodule Transitmaps.DeparturesTest do
   end
 
   test "the next train is listed first however late those before it run", %{tmp_dir: dir} do
-    trains = for minute <- 31..46, do: [{"ST1", "07:#{minute}:00"}, {"ST3", "08:30:00"}]
-    stops = trains!(dir, 1, trains)
+    late = for minute <- 31..45, do: [{"ST1", "07:#{minute}:00"}, {"ST3", "08:30:00"}]
+    stops = trains!(dir, 1, late ++ [[{"ST1", "08:40:00"}, {"ST3", "09:30:00"}]])
 
+    # They leave from 09:01 on.
     stub_trip_updates(
       for train <- 1..15 do
         [
           {1, encode([{1, "T#{train}"}, {3, "20260302"}])},
-          {2, encode([{1, 1}, {4, "ST1"}, {3, encode([{1, 1200}])}])}
+          {2, encode([{1, 1}, {4, "ST1"}, {3, encode([{1, 5400}])}])}
         ]
       end
     )
@@ -505,7 +506,7 @@ defmodule Transitmaps.DeparturesTest do
     {again, _stops} = import_tiny!(dir)
 
     assert again.id == feed.id
-    assert %{timezone: "Europe/London", timetable_from: ~D[2026-02-26]} = Repo.get!(Feed, feed.id)
+    assert %{timezone: "Europe/London", timetable_from: ~D[2026-02-25]} = Repo.get!(Feed, feed.id)
 
     count = Repo.one(from d in "stop_departures", select: count())
     assert count == 2

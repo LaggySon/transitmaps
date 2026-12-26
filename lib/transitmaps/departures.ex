@@ -36,9 +36,8 @@ defmodule Transitmaps.Departures do
   # live times could have it running late.
   @late_window 3 * 3600
 
-  # Turn-up trains due this soon by the timetable are all read, even when more
-  # than the board lists are due before them: those could all be running late.
-  @turn_up_window 60 * 60
+  # How far ahead of its timetable a train can run.
+  @early_window 15 * 60
 
   # How far apart two agencies' times for one train can be at its ends.
   @same_run 5 * 60
@@ -226,46 +225,48 @@ defmodule Transitmaps.Departures do
     if timetables == [] or feed.timetable_from == nil do
       %{departures: [], live: "none", updated_at: nil, timetable: "none"}
     else
-      live? = Realtime.sources(feed) != []
-      since = if live?, do: now - @late_window, else: now
+      since = if Realtime.sources(feed) == [], do: now, else: now - @late_window
 
-      scheduled =
-        feed |> scheduled(timetables, since, now, limit) |> shortlist(now, limit) |> named()
+      {due, to_come} =
+        feed
+        |> scheduled(timetables, since, now, limit)
+        |> Enum.split_with(&(&1.scheduled < now))
 
-      {departures, live, updated_at} =
-        if live? do
-          case Realtime.updates(feed, Enum.map(scheduled, & &1.trip_id)) do
-            {:ok, updates, at} -> {Enum.map(scheduled, &apply_live(&1, updates)), "live", at}
-            :none -> {Enum.map(scheduled, &no_live/1), "none", nil}
-            :unavailable -> {Enum.map(scheduled, &no_live/1), "unavailable", nil}
-          end
-        else
-          {Enum.map(scheduled, &no_live/1), "none", nil}
-        end
+      # A few spare cover early running and two agencies listing one train.
+      {next, later} = to_come |> Enum.sort_by(& &1.scheduled) |> Enum.split(limit + 5)
+      shown = with_live(feed, due ++ next)
 
       %{
-        departures: departures,
-        live: live,
-        updated_at: updated_at,
-        timetable: if(expired?(feed, now), do: "expired", else: "ok")
+        shown
+        | departures: shown.departures ++ overtaking(feed, later, shown, now, limit),
+          timetable: if(expired?(feed, now), do: "expired", else: "ok")
       }
     end
   end
 
-  # Only the next `limit` still to come can be on the board, and the ones
-  # already due that may be running late. A few spare cover early running and
-  # two agencies listing one train. Turn-up trains are ordered by their live
-  # times, so all that are due soon are kept too.
-  defp shortlist(departures, now, limit) do
-    {due, to_come} = Enum.split_with(departures, &(&1.scheduled < now))
-    {next, later} = to_come |> Enum.sort_by(& &1.scheduled) |> Enum.split(limit + 5)
+  # When the trains on the board run late, others can leave before them: those
+  # of `later` due before the last of them leaves, or so soon after that they
+  # could be early.
+  defp overtaking(feed, [_ | _] = later, %{live: "live", departures: departures}, now, limit) do
+    leaving = for %{time: time} <- departures, time >= now, do: time
+    last = leaving |> Enum.sort() |> Enum.take(limit) |> List.last(now)
+    with_live(feed, Enum.take_while(later, &(&1.scheduled <= last + @early_window))).departures
+  end
 
-    soon =
-      Enum.filter(later, fn departure ->
-        departure.scheduled <= now + @turn_up_window and turn_up?(departure.line)
-      end)
+  defp overtaking(_feed, _later, _shown, _now, _limit), do: []
 
-    due ++ next ++ soon
+  # `departures` as the board has them, with their live times.
+  defp with_live(feed, departures) do
+    departures = named(departures)
+
+    {departures, live, updated_at} =
+      case Realtime.updates(feed, Enum.map(departures, & &1.trip_id)) do
+        {:ok, updates, at} -> {Enum.map(departures, &apply_live(&1, updates)), "live", at}
+        :none -> {Enum.map(departures, &no_live/1), "none", nil}
+        :unavailable -> {Enum.map(departures, &no_live/1), "unavailable", nil}
+      end
+
+    %{departures: departures, live: live, updated_at: updated_at, timetable: "none"}
   end
 
   # The timetable's departures from `since`, today's and tomorrow's (and
@@ -275,9 +276,10 @@ defmodule Transitmaps.Departures do
     timezone = valid_timezone(feed.timezone)
     today = now |> DateTime.from_unix!() |> DateTime.shift_zone!(timezone) |> DateTime.to_date()
 
-    # Chicago's train to California calls at Reno two days after it left.
+    # Chicago's train to California calls at Reno two days after it left. An
+    # hour more is for the night the clocks go forward.
     latest = timetables |> Enum.map(&Timetable.latest/1) |> Enum.max()
-    days_ago = max(1, div(latest + @late_window, 24 * 3600))
+    days_ago = max(1, div(latest + @late_window + 3600, 24 * 3600))
 
     soon =
       read_days(
@@ -447,18 +449,24 @@ defmodule Transitmaps.Departures do
   defp drop_repeats([_departure] = departures), do: departures
 
   defp drop_repeats(departures) do
-    Enum.reduce(departures, [], fn departure, kept ->
-      if Enum.any?(kept, &arrive_together?(&1, departure)),
-        do: kept,
-        else: [departure | kept]
+    departures
+    |> Enum.map(&{arrival(&1.service), &1})
+    # Without a timetable (nil, last) a train can't be told from the others.
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce([], fn
+      {at, departure}, [{first, together} | groups] when at == nil or at - first <= @same_run ->
+        [{first, [departure | together]} | groups]
+
+      {at, departure}, groups ->
+        [{at, [departure]} | groups]
     end)
+    |> Enum.map(fn {_arrival, together} -> Enum.min_by(together, &preference/1) end)
   end
 
-  defp arrive_together?(a, b) do
-    case apart(a.service, b.service) do
-      {_starts, ends} -> ends <= @same_run
-      nil -> true
-    end
+  defp arrival(nil), do: nil
+
+  defp arrival(service) do
+    with {_from, to} <- Services.ends(service), do: to
   end
 
   # Two agencies' feeds can each list one train under their own names for it
@@ -524,22 +532,16 @@ defmodule Transitmaps.Departures do
   # Amtrak's and NJ Transit's trains can leave Newark for New York in the
   # same minute, but only one train is at its first and at its last stop at
   # one time in both timetables, give or take the few minutes they differ by.
-  defp same_run?(a, b) do
-    case apart(a, b) do
-      {starts, ends} -> starts <= @same_run and ends <= @same_run
+  defp same_run?(%{} = a, %{} = b) do
+    with {start_a, end_a} <- Services.ends(a),
+         {start_b, end_b} <- Services.ends(b) do
+      abs(start_a - start_b) <= @same_run and abs(end_a - end_b) <= @same_run
+    else
       nil -> false
     end
   end
 
-  # How far apart two runs start and how far apart they end, in seconds, or
-  # nil when one has no timetable.
-  defp apart(%{} = a, %{} = b) do
-    with {start_a, end_a} <- Services.ends(a),
-         {start_b, end_b} <- Services.ends(b),
-         do: {abs(start_a - start_b), abs(end_a - end_b)}
-  end
-
-  defp apart(_a, _b), do: nil
+  defp same_run?(_a, _b), do: false
 
   defp join(kept, departure) do
     %{

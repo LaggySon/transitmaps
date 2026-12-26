@@ -5,12 +5,12 @@ defmodule Transitmaps.Gtfs.TimetableTest do
 
   @moduletag :tmp_dir
 
-  # Monday 2 March 2026: the window starts on Thursday 26 February, so
-  # Monday is day 4, Tuesday day 5 and Wednesday day 6.
+  # Monday 2 March 2026: the window starts on Wednesday 25 February, so
+  # Monday is day 5, Tuesday day 6 and Wednesday day 7.
   @today ~D[2026-03-02]
-  @monday 4
-  @tuesday 5
-  @wednesday 6
+  @monday 5
+  @tuesday 6
+  @wednesday 7
 
   @routes [
     %{
@@ -94,13 +94,13 @@ defmodule Transitmaps.Gtfs.TimetableTest do
     end)
   end
 
-  test "reads the agency's time zone and counts the window from four days before today", %{
+  test "reads the agency's time zone and counts the window from five days before today", %{
     tmp_dir: dir
   } do
     timetable = read(dir)
 
     assert timetable.timezone == "Europe/London"
-    assert timetable.from == ~D[2026-02-26]
+    assert timetable.from == ~D[2026-02-25]
   end
 
   test "files platforms under their station, with each trip's days", %{tmp_dir: dir} do

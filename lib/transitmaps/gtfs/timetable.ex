@@ -3,7 +3,7 @@ defmodule Transitmaps.Gtfs.Timetable do
   Each station's departures, read from a feed's `stop_times.txt` at import.
 
   A feed lists every trip it will ever run, often months of them, so only
-  trips running in the `@days` days from four days before the import are
+  trips running in the `@days` days from five days before the import are
   kept: weekly refreshes keep that window ahead of today. Each trip carries
   the days it runs as a bit mask counted from the window's first day (the
   feed's `timetable_from`).
@@ -63,8 +63,9 @@ defmodule Transitmaps.Gtfs.Timetable do
   with it. `:today` sets the day the window is counted from (in tests).
   """
   def read(dir, routes, opts \\ []) do
-    # Toronto's train to Vancouver is on its way for four days.
-    from = Date.add(Keyword.get(opts, :today, Date.utc_today()), -4)
+    # Toronto's train to Vancouver is on its way for four days, and there it
+    # can still be yesterday.
+    from = Date.add(Keyword.get(opts, :today, Date.utc_today()), -5)
 
     fn ->
       try do

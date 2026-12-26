@@ -1057,6 +1057,14 @@ body.playwright-visuals .tm-zoom-readout {
   max-width: 100%;
 }
 
+/* The guide's hover colour outranks its pressed one, which would leave the
+   label the colour of its own ground, under a pointer or after a tap. */
+.tm-detail-chips .ui-chip[aria-pressed="true"]:hover:not(:disabled),
+.tm-detail-lines .ui-chip[aria-pressed="true"]:hover:not(:disabled) {
+  color: var(--background);
+  border-color: var(--foreground);
+}
+
 /* A line's ends, and how many stops it has between them. */
 .tm-line-ends {
   display: flex;

@@ -364,15 +364,7 @@ defmodule Transitmaps.Gtfs.TflImporter do
     |> Enum.filter(&(&1.lat && &1.lon))
   end
 
-  defp get!(path) do
-    options =
-      case System.get_env("TFL_APP_KEY") do
-        nil -> []
-        key -> [params: [app_key: key]]
-      end
-
-    Req.get!(@api <> path, options).body
-  end
+  defp get!(path), do: Req.get!(@api <> path, params: Transitmaps.Realtime.Tfl.params()).body
 
   defp clean_station_name(name) do
     String.replace(name || "Station", ~r/ (Underground|Rail|DLR|Tram) Station$/, "")

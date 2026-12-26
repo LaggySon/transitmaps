@@ -165,7 +165,7 @@ export class DepartureBoard {
       return
     }
 
-    const {timezone, live, timetable, more} = this.result
+    const {timezone, live, more} = this.result
     const now = this.now()
     // A refresh keeps the reader's place: the scroll, and the focused button.
     const scroll = this.scroller()?.scrollTop || 0
@@ -180,7 +180,7 @@ export class DepartureBoard {
 
     this.panel.innerHTML =
       failure +
-      this.headHtml(timezone, live, timetable, now) +
+      this.headHtml(timezone, live, now) +
       this.drawnList +
       (more && this.limit < MAX_DEPARTURES
         ? `<button type="button" class="ui-button ui-button--quiet ui-button--small tm-departures-more" data-departures-more` +
@@ -205,7 +205,7 @@ export class DepartureBoard {
     )
   }
 
-  headHtml(timezone, live, timetable, now) {
+  headHtml(timezone, live, now) {
     const zone =
       timezone && timezone !== viewerZone()
         ? `<span class="tm-departures-zone ui-mono" title="Times are the station's local time (${escapeHtml(timezone)})">` +
@@ -217,12 +217,11 @@ export class DepartureBoard {
         ? liveAgeHtml(this.result.updated_at, now)
         : `<span class="tm-departures-updated">Timetable times</span>`
 
-    const notice =
-      live === "unavailable"
-        ? `<div class="ui-notice" data-status="warning" role="status">` +
-          (timetable === "none" ? "Live times unavailable right now." : "Live times unavailable. Showing the timetable.") +
-          `</div>`
-        : ""
+    // One agency's live times can be missing while another's are there.
+    const missing = new Intl.ListFormat("en").format(this.result.missing || [])
+    const notice = missing
+      ? `<div class="ui-notice" data-status="warning" role="status">No live times from ${escapeHtml(missing)} right now.</div>`
+      : ""
 
     return `<div class="tm-departures-head">${age}${zone}</div>` + notice
   }

@@ -16,8 +16,8 @@ Visitors can add any transit agency with a public GTFS feed in the
 [Mobility Database](https://mobilitydatabase.org) catalog by searching for it
 in the map's search box; the server downloads it once and every visitor reads it
 from this app. The map draws whichever agencies overlap the view, and the
-same search box finds their stations. Opens on Great Britain's national
-rail network.
+same search box finds their stations. It opens where the visitor left
+the map, or else on their own country (see below).
 
 ## Running
 

@@ -457,17 +457,19 @@ input[type="search"]::-webkit-search-cancel-button {
   border-top: 1px solid var(--border);
 }
 
+/* The first row of the filters: what was changed, and the way back. */
+.tm-changes {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
 .tm-menu-section .ui-panel-title {
   min-height: var(--control-h-sm);
   margin: 0;
-}
-
-.tm-subhead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-4);
-  margin-top: var(--space-3);
 }
 
 .tm-list {
@@ -505,12 +507,6 @@ input[type="search"]::-webkit-search-cancel-button {
 
 .tm-toggle-label {
   flex: 1;
-}
-
-.tm-toggle-count {
-  flex-shrink: 0;
-  font-size: var(--text-sm);
-  color: var(--muted-foreground);
 }
 
 /* The checkbox look of a toggle row. The tick is drawn, not typed, so it

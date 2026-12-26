@@ -37,6 +37,13 @@
   --map-pin: light-dark(#8c8c8c, #767676);
 }
 
+/* ---------- Layout sizes ---------- */
+
+/* The column of the search box, its results and the filters. */
+:root {
+  --tm-side-w: 23rem;
+}
+
 /* ---------- Page ---------- */
 
 html,
@@ -158,47 +165,83 @@ input[type="search"]::-webkit-search-cancel-button {
   font-weight: 600;
 }
 
+/* What is said over the map is centred in the part the column at the left
+   leaves free. */
+.tm-loading--compact,
+.tm-map-notice,
+.tm-empty-view,
+.tm-download-notices {
+  --tm-free-left: calc(var(--tm-side-w) + 2 * var(--space-4));
+  --tm-free-right: calc(var(--control-h) + 2 * var(--space-4));
+  position: absolute;
+  right: var(--tm-free-right);
+  left: var(--tm-free-left);
+  margin-inline: auto;
+}
+
 /* Once the basemap is up, loading is a small status at the top of the map
    that neither covers it nor takes clicks. */
 .tm-loading--compact {
-  inset: var(--space-4) auto auto 50%;
+  inset: var(--space-4) var(--tm-free-right) auto var(--tm-free-left);
   display: block;
-  width: min(18rem, calc(100% - 24rem));
+  max-width: 18rem;
   padding: 0;
   background: transparent;
-  transform: translateX(-50%);
 }
 
 .tm-loading--compact .tm-loading-panel {
   width: 100%;
 }
 
-@media (max-width: 640px) {
-  .tm-loading--compact {
-    top: calc(var(--control-h-compact) + 2 * var(--space-4));
-    width: calc(100% - 2 * var(--space-4));
-  }
-}
-
-/* Layers that failed to load: a notice at the top of the map, between the
-   filter button and the controls. */
+/* Layers that failed to load: a notice at the top of the map. */
 .tm-map-notice {
-  position: absolute;
   top: var(--space-4);
-  left: 50%;
   z-index: 12;
-  width: min(30rem, calc(100% - 24rem));
-  transform: translateX(-50%);
+  max-width: 30rem;
 }
 
 .tm-map-notice[hidden] {
   display: none;
 }
 
+/* Downloads asked for, in the same place and the same look. */
+.tm-download-notices {
+  top: var(--space-4);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 30rem;
+  pointer-events: none;
+}
+
+.tm-download-notices > * {
+  pointer-events: auto;
+}
+
+.tm-notice-text {
+  min-width: 0;
+}
+
+.tm-download-notices .ui-button-group {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+/* Phones: the column spans the width, so notices sit under the search box. */
 @media (max-width: 640px) {
-  .tm-map-notice {
+  .tm-loading--compact,
+  .tm-map-notice,
+  .tm-empty-view,
+  .tm-download-notices {
+    --tm-free-left: var(--space-4);
+    --tm-free-right: var(--space-4);
+  }
+
+  .tm-loading--compact,
+  .tm-map-notice,
+  .tm-download-notices {
     top: calc(var(--control-h-compact) + 2 * var(--space-4));
-    width: calc(100% - 2 * var(--space-4));
   }
 }
 
@@ -232,23 +275,25 @@ input[type="search"]::-webkit-search-cancel-button {
   max-height: none;
 }
 
-/* Nothing downloaded in view: a prompt where the loading status sits. */
+/* Nothing downloaded in view: a prompt at the foot of the map. */
 .tm-empty-view {
-  position: absolute;
   bottom: 2.5rem;
-  left: 50%;
   z-index: 12;
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  width: max-content;
-  max-width: calc(100% - 2 * var(--space-4));
-  transform: translateX(-50%);
+  width: fit-content;
 }
 
 @media (max-width: 640px) {
   .tm-empty-view {
-    bottom: 7.5rem;
+    top: calc(var(--control-h-compact) + 2 * var(--space-4));
+    bottom: auto;
+  }
+
+  /* A download's notice takes the same place. */
+  .tm-explorer:has(.tm-download-notices) .tm-empty-view {
+    display: none;
   }
 }
 
@@ -270,25 +315,67 @@ input[type="search"]::-webkit-search-cancel-button {
   background: var(--foreground);
 }
 
-/* ---------- Filter menu ---------- */
+/* ---------- Search and filters ---------- */
 
-.tm-menu-root {
+.tm-side {
   position: absolute;
   top: var(--space-4);
+  bottom: var(--space-4);
   left: var(--space-4);
   z-index: 20;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  width: 20rem;
-  max-width: calc(100% - 2 * var(--space-4));
-  max-height: calc(100% - 2 * var(--space-4));
+  gap: var(--space-3);
+  width: min(var(--tm-side-w), calc(100% - var(--control-h) - 3 * var(--space-4)));
   pointer-events: none;
 }
 
-.tm-menu-root > * {
+.tm-side > * {
   pointer-events: auto;
+}
+
+.tm-side-bar {
+  display: flex;
+  gap: var(--space-3);
+}
+
+/* One frame around the label, the field and the clear button. */
+.tm-search-box {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  min-height: var(--control-h-compact);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.tm-search-box:has(input:focus) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.tm-search-box .ui-field {
+  flex: 1;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+  padding-left: var(--space-4);
+}
+
+.tm-search-box .ui-input {
+  flex: 1;
+  min-width: 0;
+  min-height: calc(var(--control-h-compact) - 2px);
+  padding-block: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.tm-search-box > .ui-button {
+  min-height: calc(var(--control-h-compact) - 2px);
 }
 
 .tm-menu-count {
@@ -300,6 +387,7 @@ input[type="search"]::-webkit-search-cancel-button {
 
 .tm-menu {
   display: flex;
+  flex: 0 1 auto;
   flex-direction: column;
   width: 100%;
   min-height: 0;
@@ -448,10 +536,6 @@ input[type="search"]::-webkit-search-cancel-button {
   color: var(--muted-foreground);
 }
 
-.tm-row-meta.ui-hint--error {
-  color: var(--failure-text);
-}
-
 .tm-row-action {
   flex-shrink: 0;
 }
@@ -501,6 +585,7 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 .tm-search {
+  font-family: var(--font-sans);
   font-size: var(--text-md);
 }
 
@@ -511,10 +596,100 @@ input[type="search"]::-webkit-search-cancel-button {
   }
 }
 
-.tm-search-label {
+/* The results may use the whole height under the search box, less what the
+   on-screen keyboard covers. */
+.tm-results {
+  max-height: calc(100% - var(--control-h-compact) - var(--space-3) - var(--tm-keyboard, 0px));
+}
+
+.tm-results-note,
+.tm-results > .ui-empty,
+.tm-results > .ui-loading {
+  margin: var(--space-4);
+}
+
+.tm-group + .tm-group {
+  border-top: 1px solid var(--border);
+}
+
+.tm-group-title {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-4) var(--space-2);
+}
+
+/* One result: the whole row is the action. */
+.tm-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--row-h);
+  padding: var(--space-2) var(--space-4);
+  cursor: pointer;
+}
+
+.tm-option + .tm-option {
+  border-top: 1px solid var(--border);
+}
+
+.tm-option:hover,
+.tm-option[aria-selected="true"] {
+  background: var(--hover-surface);
+}
+
+.tm-option[aria-disabled="true"] {
+  cursor: default;
+}
+
+.tm-option-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  font-weight: 600;
+}
+
+.tm-option-word {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+/* ---------- The add dialog ---------- */
+
+.tm-add-dialog {
+  width: min(28rem, calc(100% - 1rem));
+}
+
+.tm-add-body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-4);
+  padding-block: var(--space-4);
+}
+
+.tm-add-list {
+  max-height: 14rem;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.tm-add-member {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: var(--row-h);
+  padding: 0 var(--space-4);
+}
+
+.tm-add-member + .tm-add-member {
+  border-top: 1px solid var(--border);
+}
+
+.tm-add-member .ui-hint {
+  flex-shrink: 0;
 }
 
 /* ---------- Map controls ---------- */
@@ -578,15 +753,18 @@ body.playwright-visuals .tm-zoom-readout {
   display: block;
 }
 
-/* Phones: the menu spans the width, and the controls sit in thumb reach.
+/* Phones: the column spans the width, and the controls sit in thumb reach.
    Phones pinch to zoom, so the zoom buttons step aside there. */
 @media (max-width: 640px) {
-  /* The menu leaves the bottom of the map in sight, so a switch's effect
-     shows while the menu is open. */
-  .tm-menu-root {
+  .tm-side {
     right: var(--space-4);
     width: auto;
-    max-height: min(72%, calc(100% - 2 * var(--space-4)));
+  }
+
+  /* The filters leave the bottom of the map in sight, so a switch's effect
+     shows while they are open. */
+  #map-menu {
+    max-height: calc(72% - var(--control-h-compact) - var(--space-3));
   }
 
   .tm-controls {
@@ -599,8 +777,7 @@ body.playwright-visuals .tm-zoom-readout {
   }
 
   .tm-zoom-readout {
-    top: var(--space-4);
-    bottom: auto;
+    bottom: 8rem;
   }
 }
 
@@ -1147,8 +1324,8 @@ body.playwright-visuals .tm-zoom-readout {
 }
 
 /* While disconnected, the filters cannot reach the server (section 12.1). */
-.phx-client-error .tm-menu-root,
-.phx-server-error .tm-menu-root {
+.phx-client-error .tm-side,
+.phx-server-error .tm-side {
   pointer-events: none;
   opacity: 0.45;
 }

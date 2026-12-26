@@ -259,3 +259,171 @@ test("shows photos taken near a station", async ({page}) => {
   await expect(page.locator("#photos-street-view")).toHaveAttribute("href", /map_action=pano/)
   await expect(page.locator("#photos-image-search")).toHaveAttribute("href", /tbm=isch&q=/)
 })
+
+// The map's own name layers, read from the map: "Station names" hides only
+// the station names, and "Line names" only the line names.
+const layerVisibility = (page, layer) =>
+  page.evaluate((id) => {
+    const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+    if (!hook.map.getLayer(id)) return null
+    return hook.map.getLayoutProperty(id, "visibility") ?? "visible"
+  }, layer)
+
+test("station names and line names switch separately", async ({page}) => {
+  await page.locator("#map-menu-button").click()
+  await expect.poll(() => layerVisibility(page, "metro-station-labels")).toBe("visible")
+  await expect.poll(() => layerVisibility(page, "metro-line-labels")).toBe("visible")
+
+  await page.locator("#map-detail-labels").click()
+  await expect.poll(() => layerVisibility(page, "metro-station-labels")).toBe("none")
+  await expect.poll(() => layerVisibility(page, "metro-line-labels")).toBe("visible")
+
+  await page.locator("#map-detail-labels").click()
+  await page.locator("#map-detail-lines").click()
+  await expect.poll(() => layerVisibility(page, "metro-station-labels")).toBe("visible")
+  await expect.poll(() => layerVisibility(page, "metro-line-labels")).toBe("none")
+})
+
+// The basemap's style request fails: the map says so over itself, instead of
+// "Loading map…" staying up for ever, and Retry asks for the style again.
+test("a basemap that fails to load can be retried", async ({page}) => {
+  let failing = true
+  await page.route("**/tiles/styles/positron", (route) =>
+    failing ? route.fulfill({status: 500, body: "Unavailable"}) : route.continue()
+  )
+  await page.reload()
+
+  const notice = page.locator("[data-map-notice]")
+  await expect(notice).toBeVisible({timeout: 30_000})
+  await expect(notice.locator("[data-map-notice-text]")).toHaveText("The map failed to load.")
+  await expect(page.locator(".map-loading")).toBeHidden()
+
+  failing = false
+  await notice.locator("[data-map-notice-retry]").click()
+  await expect(notice).toBeHidden()
+  await expect(page.locator(".map-loading")).toBeVisible()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-map-ready", "true", {timeout: 60_000})
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-transit-ready", "true")
+})
+
+const inMap = (page, read, arg) =>
+  page.evaluate(
+    ([source, value]) => {
+      const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+      return new Function("hook", "arg", `return (${source})(hook, arg)`)(hook, value)
+    },
+    [read.toString(), arg]
+  )
+
+// An error while the style is on its way isn't the end of it: once the style
+// is there, nothing offers to load the map again over the one that works.
+test("the notice about the basemap goes once the basemap is there", async ({page}) => {
+  const release = {}
+  const hold = async (name, pattern, pass) => {
+    const held = new Promise((resolve) => (release[name] = resolve))
+    await page.route(pattern, (route) => held.then(() => pass(route)))
+  }
+  await hold("style", "**/tiles/styles/positron", (route) => route.continue())
+  await hold("lines", "**/api/*.geojson?*", (route) => route.fallback())
+  await page.reload()
+
+  const notice = page.locator("[data-map-notice]")
+  await page.waitForFunction(() => Object.values(window.liveSocket?.main?.viewHooks || {}).some((h) => h.map))
+  await inMap(page, (hook) => void hook.map.fire("error", {error: new Error("a passing failure")}))
+  await expect(notice).toBeVisible()
+
+  release.style()
+  await expect.poll(() => inMap(page, (hook) => hook.styleReady)).toBe(true)
+  await expect(notice).toBeHidden()
+
+  release.lines()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-transit-ready", "true", {timeout: 60_000})
+})
+
+// Pressing a credit must not fold it away from under the pointer; the first
+// touch of the map does, and says so to screen readers.
+test("the credits fold at the first touch of the map", async ({page}) => {
+  await inMap(page, (hook) => clearTimeout(hook.creditsTimer))
+  const credits = page.locator(".maplibregl-ctrl-attrib")
+  await inMap(page, (hook) => {
+    // As they are when the page opens, however long the map took to load.
+    const element = hook.el.querySelector(".maplibregl-ctrl-attrib")
+    element.classList.add("maplibregl-compact-show")
+    element.open = true
+    hook.el.removeEventListener("pointerdown", hook.foldCreditsHandler)
+    hook.el.addEventListener("pointerdown", hook.foldCreditsHandler)
+  })
+  const link = credits.getByRole("link").first()
+  await expect(link).toBeVisible()
+
+  await link.dispatchEvent("pointerdown", {bubbles: true})
+  await expect(link).toBeVisible()
+
+  await page.locator("#transit-map canvas").dispatchEvent("pointerdown", {bubbles: true})
+  await expect(link).toBeHidden()
+  await expect(credits).not.toHaveAttribute("open")
+
+  await credits.locator("summary").click()
+  await expect(link).toBeVisible()
+  await expect(credits).toHaveAttribute("open")
+})
+
+// Dark mode and back repaints the basemap's names, and leaves the lines' and
+// the stations' as they were.
+test("line and station names look the same after a change of theme", async ({page}) => {
+  const names = () =>
+    inMap(page, (hook) =>
+      ["metro-line-labels", "metro-station-labels"].map((id) =>
+        ["text-color", "text-halo-color", "text-halo-width"].map((property) => hook.map.getPaintProperty(id, property))
+      )
+    )
+  const before = await names()
+
+  await page.emulateMedia({colorScheme: "dark"})
+  await expect.poll(names).not.toEqual(before)
+  await page.emulateMedia({colorScheme: "light"})
+  await expect.poll(names).toEqual(before)
+})
+
+// A station served by two modes is named once, by the mode that labels it.
+test("a station served by two modes is named once", async ({page}) => {
+  await page.route("**/api/stops.geojson?*", async (route) => {
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: {type: "Point", coordinates: [-0.1276, 51.5072]},
+            properties: {
+              name: "London Central",
+              station: true,
+              categories: ["metro", "rail"],
+              lines: [
+                {name: "Metro Line", agency: "Visual Transit", color: "#007AFF", category: "metro"},
+                {name: "Rail Line", agency: "Visual Transit", color: "#5856D6", category: "rail"},
+              ],
+            },
+          },
+        ],
+      }),
+    })
+  })
+  await page.reload()
+  await page.locator("#transit-map[data-map-idle='true']").waitFor()
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+        const layers = hook.map.getStyle().layers.map((layer) => layer.id).filter((id) => id.endsWith("-station-labels"))
+        return hook.map
+          .queryRenderedFeatures({layers})
+          .filter((feature) => feature.properties.name === "London Central")
+          .map((feature) => feature.layer.id)
+      })
+    )
+    .toEqual(["metro-station-labels"])
+})

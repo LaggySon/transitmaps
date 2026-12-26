@@ -436,8 +436,6 @@ defmodule Transitmaps.DeparturesTest do
 
       Req.Test.stub(Transitmaps.Realtime.Tfl, fn conn ->
         assert conn.request_path == "/StopPoint/940GZZLUKSX/Arrivals"
-        # Without it, TfL's caches can answer in XML.
-        assert Plug.Conn.fetch_query_params(conn).query_params["format"] == "json"
 
         Req.Test.json(conn, [
           %{
@@ -484,6 +482,31 @@ defmodule Transitmaps.DeparturesTest do
 
       assert %{live: "unavailable", missing: ["Transport for London"], departures: []} =
                Departures.list([stop.id])
+    end
+
+    test "are asked for again when TfL's cache answers in XML", %{stop: stop} do
+      soon = DateTime.utc_now() |> DateTime.add(300) |> DateTime.to_iso8601()
+      {:ok, asked} = Agent.start_link(fn -> 0 end)
+
+      Req.Test.stub(Transitmaps.Realtime.Tfl, fn conn ->
+        # TfL knows no other address for a station than the plain one.
+        assert conn.query_string == ""
+
+        if Agent.get_and_update(asked, &{&1, &1 + 1}) < 2,
+          do:
+            conn
+            |> Plug.Conn.put_resp_content_type("application/xml")
+            |> Plug.Conn.send_resp(200, "<ArrayOfPrediction/>"),
+          else:
+            Req.Test.json(conn, [
+              %{"lineName" => "Circle", "modeName" => "tube", "expectedArrival" => soon}
+            ])
+      end)
+
+      assert %{live: "live", missing: [], departures: [%{line: %{name: "Circle"}}]} =
+               Departures.list([stop.id])
+
+      assert Agent.get(asked, & &1) == 3
     end
 
     test "say when only TfL can't be reached", %{stop: stop, tmp_dir: dir} do

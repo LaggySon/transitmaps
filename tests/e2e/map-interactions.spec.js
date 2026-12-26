@@ -816,6 +816,12 @@ test("chooses among the lines at one spot, and among a line's routes", async ({p
   await expect(panel(page).locator(".tm-detail-title")).toHaveText("District")
   await expect(panel(page).locator(".ui-chip[aria-pressed='true']")).toContainText("District")
   await expect(panel(page).locator(".ui-chip[aria-pressed='true']")).toBeFocused()
+  // Under the pointer the pressed chip keeps a label that can be read.
+  await panel(page).locator(".ui-chip[aria-pressed='true']").hover()
+  const readable = await panel(page)
+    .locator(".ui-chip[aria-pressed='true']")
+    .evaluate((chip) => getComputedStyle(chip).color !== getComputedStyle(chip).backgroundColor)
+  expect(readable).toBe(true)
   await expect(page).toHaveURL(/line=metro~Visual\+Transit~District~%2300782A/)
 
   await expect(panel(page).locator(".tm-line-ends")).toContainText("Heathrow – Stratford International")

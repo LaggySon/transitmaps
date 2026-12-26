@@ -1646,7 +1646,8 @@ const TransitMap = {
 
     if (!bounds.isEmpty()) {
       this.keepView()
-      this.map.fitBounds(bounds, {padding: this.mapPadding(), maxZoom: 15, duration: 0})
+      // The panel may still be loading what will fill it.
+      this.map.fitBounds(bounds, {padding: this.mapPadding({opening: true}), maxZoom: 15, duration: 0})
     }
   },
 

@@ -21,13 +21,49 @@ defmodule Transitmaps.Display.Identity do
   @doc "One drawn-line map per route group, in stable display order."
   def lines(routes) do
     routes
+    |> groups()
+    |> Enum.map(fn {category, agency, color, group} -> line(category, agency, color, group) end)
+    |> Enum.sort_by(&{&1.category, &1.agency, &1.name})
+  end
+
+  @doc """
+  Which drawn line each of `routes` is part of, as
+  `%{name, agency, category, color}`, looked up by `line_index_key/1` of the
+  entry a station stores for the route.
+  """
+  def line_index(routes) do
+    for {category, agency, color, group} <- groups(routes),
+        name = line_name(category, agency, group),
+        route <- group,
+        into: %{} do
+      drawn = %{name: name, agency: agency, category: category, color: color}
+      {line_index_key(stored_entry(route)), drawn}
+    end
+  end
+
+  @doc "The `line_index/1` key of a station's stored line entry."
+  def line_index_key(%{name: name, agency: agency, category: category, color: color}),
+    do: {category, agency, name, color}
+
+  # The entry `Gtfs.Importer` stores on a station for one of its routes.
+  defp stored_entry(route) do
+    %{
+      name: route.short_name || route.long_name || route.route_id,
+      agency: route.agency_name,
+      category: route.category,
+      color: route.color || RouteTypes.default_color(route.category)
+    }
+  end
+
+  # The routes of each drawn line, with its category, agency and colour.
+  defp groups(routes) do
+    routes
     |> Enum.group_by(fn route -> {route.category, route.agency_name, color(route)} end)
     |> Enum.flat_map(fn {{category, agency, color}, group} ->
       group
       |> by_line_name(category, agency)
-      |> Enum.map(&line(category, agency, color, &1))
+      |> Enum.map(&{category, agency, color, &1})
     end)
-    |> Enum.sort_by(&{&1.category, &1.agency, &1.name})
   end
 
   @split_categories ~w(rail metro tram)
@@ -50,12 +86,14 @@ defmodule Transitmaps.Display.Identity do
   end
 
   defp line(category, agency, color, group) do
+    name = line_name(category, agency, group)
+
     %{
       id: group |> Enum.map(& &1.route_id) |> Enum.min(),
       category: category,
       agency: agency,
-      name: line_name(category, agency, group),
-      long_name: shared(group, & &1.long_name),
+      name: name,
+      long_name: telling(shared(group, & &1.long_name), [name, agency]),
       color: color,
       text_color: shared(group, & &1.text_color) || "#FFFFFF",
       geometry: %{
@@ -63,6 +101,32 @@ defmodule Transitmaps.Display.Identity do
         coordinates: Enum.flat_map(group, &strands(&1.geometry))
       }
     }
+  end
+
+  # A long name is worth showing only when it says something: not the line's
+  # name or agency again, nor just "line" (Rotterdam's "lijn").
+  defp telling(nil, _said), do: nil
+
+  defp telling(long_name, said) do
+    folded = String.downcase(long_name)
+
+    if folded in @line_words or Enum.any?(said, &(&1 && String.downcase(&1) == folded)),
+      do: nil,
+      else: long_name
+  end
+
+  @doc """
+  What to call one route, as on a departure board: the operator's name when
+  it is brand-coloured, else the route's short name unless that is a code,
+  else its long name if that is a proper name, else the agency.
+  """
+  def route_label(route) do
+    cond do
+      brand_color(route.agency_name, route.category) -> route.agency_name
+      short = display_short_name(route) -> short
+      proper_name?(route.long_name, route.short_name) -> route.long_name
+      true -> route.agency_name
+    end
   end
 
   # Checked in order, so more specific names come before names they
@@ -242,15 +306,18 @@ defmodule Transitmaps.Display.Identity do
         |> Enum.filter(&(is_binary(&1) and Regex.match?(~r/[\p{L}\p{N}]/u, &1)))
         |> Enum.uniq()
 
-      shared_value(shorts) || direction_stem(shorts) || short_long_name(longs) ||
+      shared_value(shorts) || direction_stem(shorts) || coded_long_name(group) ||
+        short_long_name(longs) ||
         line_prefix(longs) || joined_shorts(category, shorts) || agency
     end
   end
 
-  # A short name riders never see: SNCF files its TGV and Intercités routes
-  # under codes like "601A" (and some under "INCONNU", unknown), where the
-  # long name reads "Paris - Lyon TGV". Its TER line numbers ("K5", "P53")
-  # stay, and so do other operators' numbers (Lokaltog's "110R" is a line).
+  # A short name riders never see: NJ Transit's letter codes ("PASC"), pairs
+  # of station codes ("GBSPX -> FRPNO"), and SNCF's filing of its TGV and
+  # Intercités routes under codes like "601A" (and some under "INCONNU",
+  # unknown), where the long name reads "Paris - Lyon TGV". SNCF's TER line
+  # numbers ("K5", "P53") stay, and so do other operators' numbers
+  # (Lokaltog's "110R" is a line).
   @placeholder_names ~w(inconnu unknown)
 
   defp display_short_name(%{short_name: short} = route) when is_binary(short) do
@@ -259,13 +326,37 @@ defmodule Transitmaps.Display.Identity do
 
   defp display_short_name(_route), do: nil
 
-  defp code_name?(%{short_name: short, agency_name: agency}) when is_binary(short) do
+  defp code_name?(%{short_name: short, agency_name: agency} = route) when is_binary(short) do
     String.downcase(short) in @placeholder_names or
       (String.contains?(String.downcase(agency || ""), "sncf") and
-         Regex.match?(~r/^\d{3,}[A-Z]?$/, short))
+         Regex.match?(~r/^\d{3,}[A-Z]?$/, short)) or
+      letter_code?(route) or
+      Regex.match?(~r/^\p{Lu}{3,}\s*(->|→)\s*\p{Lu}{3,}$/u, short)
   end
 
   defp code_name?(_route), do: false
+
+  # Capital letters standing in for a proper name ("MNEG" for the Gladstone
+  # Branch). "DLR" is its own long name, so riders do see it.
+  defp letter_code?(%{short_name: short, long_name: long}) when is_binary(short),
+    do: Regex.match?(~r/^\p{Lu}{3,}$/u, short) and proper_name?(long, short)
+
+  defp letter_code?(_route), do: false
+
+  # What a long name that describes a journey is written with.
+  @journey_marks [" - ", " – ", "--", "->", "→", "<->", " to "]
+
+  defp proper_name?(long, short) when is_binary(long) do
+    Regex.match?(~r/\p{Ll}/u, long) and not String.contains?(long, @journey_marks) and
+      not (is_binary(short) and String.contains?(long, short))
+  end
+
+  defp proper_name?(_long, _short), do: false
+
+  # Letter-coded routes are named by the long name they share, however long.
+  defp coded_long_name(group) do
+    if Enum.all?(group, &letter_code?/1), do: shared(group, & &1.long_name)
+  end
 
   # The name a route is drawn under when an operator's routes are drawn one
   # line per name: its short name, or its long name when the short one is a

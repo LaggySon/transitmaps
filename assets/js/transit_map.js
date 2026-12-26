@@ -12,6 +12,7 @@ import {
 import {DARK_LINE, fadedLineColor, readPalette, watchColorScheme, withAlpha} from "./map_palette"
 import {NearbyPhotos, nearbyPhotosHtml} from "./nearby_photos"
 import {DepartureBoard} from "./station_departures"
+import {STATION_MERGE_KM, departureIds, kmScale, lineKey, mergeColocatedStops, pickStation} from "./station_merge"
 
 const TILE_UPSTREAM = "https://tiles.openfreemap.org"
 const tileProxyUrl = (path) => `${location.origin}/tiles${path}`
@@ -58,102 +59,6 @@ const cellsFor = (part, [west, south, east, north], [[feedWest, feedSouth], [fee
   const cells = []
   for (let x = xs[0]; x <= xs[1]; x++) for (let y = ys[0]; y <= ys[1]; y++) cells.push(`${x},${y}`)
   return cells
-}
-
-// Stations of different agencies this close together are one interchange —
-// the same rule `Transitmaps.Gtfs.merge_colocated_stops/1` applies within an
-// agency. Bus stops only merge when practically on top of one another.
-const STATION_MERGE_KM = 0.25
-const STOP_MERGE_KM = 0.05
-
-const kmScale = (lat) => [111.32 * Math.cos((lat * Math.PI) / 180), 110.57]
-const lineKey = (line) => line.key || `${line.name}|${line.agency}`
-
-// The stops under a station marker that have departures to show
-// (/api/departures). MapLibre hands a drawn feature's arrays back as JSON.
-const departureIds = (props) => {
-  const ids = typeof props.ids === "string" ? JSON.parse(props.ids) : props.ids
-  return Array.isArray(ids) ? ids.filter(Number.isInteger) : []
-}
-
-// One station out of several agencies' stops at the same place: the name of
-// whichever serves the most lines, every line and mode, sat at their middle.
-const combineStops = (features) => {
-  const lines = [...new Map(features.flatMap((f) => f.properties.lines || []).map((l) => [lineKey(l), l])).values()]
-  const best = features.reduce((a, b) => {
-    const score = (f) => [(f.properties.lines || []).length, String(f.properties.name || "").length]
-    const [la, na] = score(a)
-    const [lb, nb] = score(b)
-    return lb > la || (lb === la && nb > na) ? b : a
-  })
-  const mean = (i) => features.reduce((sum, f) => sum + f.geometry.coordinates[i], 0) / features.length
-
-  return {
-    type: "Feature",
-    geometry: {type: "Point", coordinates: [mean(0), mean(1)]},
-    properties: {
-      ...best.properties,
-      categories: [...new Set(features.flatMap((f) => f.properties.categories || []))],
-      lines,
-      ids: [...new Set(features.flatMap((f) => departureIds(f.properties)))],
-      station: features.some((f) => f.properties.station),
-      interchange: new Set(lines.map(lineKey)).size || best.properties.interchange,
-    },
-  }
-}
-
-// Chains stops into one station while each hop stays inside the merge
-// radius, using a grid one station radius across so every candidate
-// neighbour is in the same cell or one touching it.
-const mergeColocatedStops = (features) => {
-  const points = features.map((feature) => {
-    const [lon, lat] = feature.geometry.coordinates
-    const [kx, ky] = kmScale(lat)
-    return {x: lon * kx, y: lat * ky, station: Boolean(feature.properties.station)}
-  })
-  const cellOf = (point) => [Math.floor(point.x / STATION_MERGE_KM), Math.floor(point.y / STATION_MERGE_KM)]
-  const cells = new Map()
-  points.forEach((point, index) => {
-    const key = cellOf(point).join(",")
-    if (!cells.has(key)) cells.set(key, [])
-    cells.get(key).push(index)
-  })
-
-  const visited = new Uint8Array(points.length)
-  const merged = []
-
-  points.forEach((_point, start) => {
-    if (visited[start]) return
-    visited[start] = 1
-    const queue = [start]
-    const members = []
-
-    while (queue.length > 0) {
-      const index = queue.pop()
-      members.push(index)
-      const point = points[index]
-      const [cx, cy] = cellOf(point)
-
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          ;(cells.get(`${cx + dx},${cy + dy}`) || []).forEach((other) => {
-            if (visited[other]) return
-            const candidate = points[other]
-            const radius = point.station && candidate.station ? STATION_MERGE_KM : STOP_MERGE_KM
-            const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
-            if (distance <= radius) {
-              visited[other] = 1
-              queue.push(other)
-            }
-          })
-        }
-      }
-    }
-
-    merged.push(members.length === 1 ? features[members[0]] : combineStops(members.map((i) => features[i])))
-  })
-
-  return merged
 }
 
 const MODE_ORDER = ["ferry", "coach", "bus", "rail", "intercity", "tram", "metro"]
@@ -889,8 +794,12 @@ const TransitMap = {
   },
 
   openLinePopup(lngLat, props, cat) {
-    const title = props.long_name || props.name || "Transit route"
-    const meta = [MODE_LABEL[cat] || titleCase(cat), props.agency !== title && props.agency]
+    const title = props.name || "Transit route"
+    const meta = [
+      MODE_LABEL[cat] || titleCase(cat),
+      props.agency !== title && props.agency,
+      props.long_name !== title && props.long_name,
+    ]
       .filter(Boolean)
       .map((part) => this.escapeHtml(part))
       .join(`<span class="ui-sep">·</span>`)
@@ -1052,33 +961,27 @@ const TransitMap = {
     })
   },
 
-  // Opens the searched-for station's details once it is drawn: the nearest
-  // station within half a kilometre of where the search placed it. If the
-  // view has finished loading without it (its agency or mode is switched
-  // off), the details say only its name.
+  // Opens the searched-for station's details once it is drawn: the station
+  // of that name near where the search placed it. Another nearby station
+  // only stands in once nothing more is loading. If the view has finished
+  // loading without either (its agency or mode is switched off), the details
+  // say only its name.
   openPendingStation(settled = false) {
     const pending = this.pendingStation
     if (!pending || this.map.isMoving() || this.map.getZoom() < STOPS_MIN_ZOOM) return
 
-    const [kx, ky] = kmScale(pending.lat)
-    const near = (this.stationFeatures || [])
-      .map((feature) => {
-        const [lng, lat] = feature.geometry.coordinates
-        return {feature, km: Math.hypot((lng - pending.lng) * kx, (lat - pending.lat) * ky)}
-      })
-      .filter(({km}) => km <= 0.5)
-      .sort((a, b) => a.km - b.km)[0]
+    const found = pickStation(this.stationFeatures || [], pending)
 
-    if (near) {
+    if (found && (found.named || !this.dataLoading)) {
       this.pendingStation = null
-      const [lng, lat] = near.feature.geometry.coordinates
-      this.openStationPopup({lng, lat}, near.feature.properties)
+      const [lng, lat] = found.feature.geometry.coordinates
+      this.openStationPopup({lng, lat}, found.feature.properties)
     } else if (settled && !this.dataLoading) {
       this.pendingStation = null
       this.openPopup(
         {lng: pending.lng, lat: pending.lat},
         `<div class="tm-popup"><div class="tm-popup-header">` +
-          `<div class="tm-popup-title">${this.escapeHtml(pending.name)}</div></div>` +
+          `<div class="tm-popup-title">${this.escapeHtml(pending.title || pending.name)}</div></div>` +
           `<p class="tm-popup-empty">No lines to show here. Its agency or mode may be switched off in Filters.</p></div>`
       )
     }
@@ -1555,7 +1458,7 @@ const TransitMap = {
       const feedId = key.split(":")[0]
       ;(this.feedData.get(key)?.features || []).forEach((feature) => {
         const id = `${feedId}|${feature.geometry.coordinates.join(",")}|${feature.properties.name}`
-        if (!unique.has(id)) unique.set(id, feature)
+        if (!unique.has(id)) unique.set(id, {feature, feed: feedId})
       })
     })
 
@@ -1799,9 +1702,9 @@ const TransitMap = {
 
   // Flies to a station (one picked in the search, or a stop on a service's
   // run) and opens its details once its stops are drawn.
-  showStation({lng, lat, name}) {
+  showStation({lng, lat, name, title}) {
     this.closePopup()
-    this.pendingStation = {lng, lat, name}
+    this.pendingStation = {lng, lat, name, title}
     this.map.flyTo({center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15), duration: 900})
   },
 

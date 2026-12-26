@@ -202,6 +202,105 @@ defmodule Transitmaps.DisplayTest do
     end
   end
 
+  describe "codes riders don't see" do
+    test "names a letter-coded route by its long name, however long" do
+      routes = [
+        route("1", "NJ Transit", @track, short_name: "PASC", long_name: "Pascack Valley Line"),
+        route("2", "NJ Transit", @track,
+          short_name: "MNBN",
+          long_name: "Main Line and Bergen County Line"
+        )
+      ]
+
+      assert name_of(routes) |> Enum.sort() ==
+               ["Main Line and Bergen County Line", "Pascack Valley Line"]
+    end
+
+    test "keeps a short name that is the name, or whose long name is a journey" do
+      for {short, long} <- [
+            {"DLR", "DLR"},
+            {"EXT", "Anvers-Central -- Boom"},
+            {"IC", "Intercity Line"},
+            {"RER", "RER A"}
+          ] do
+        assert name_of([route("1", "Acme", @track, short_name: short, long_name: long)]) ==
+                 [short]
+      end
+    end
+
+    test "never shows a pair of station codes" do
+      routes = [route("1", "Acme", @track, short_name: "GBSPX -> FRPNO", long_name: "A -> B")]
+      refute "GBSPX -> FRPNO" in name_of(routes)
+    end
+  end
+
+  describe "Identity.route_label/1" do
+    test "calls a route by its operator, short name, long name or agency" do
+      label = fn agency, short, long ->
+        Identity.route_label(route("1", agency, @track, short_name: short, long_name: long))
+      end
+
+      assert label.("Great Western Railway", "GW1", nil) == "Great Western Railway"
+      assert label.("Acme", "K5", "Toulouse - Pau") == "K5"
+      assert label.("NJ Transit", "NEC", "Northeast Corridor") == "Northeast Corridor"
+      assert label.("MBTA", nil, "Fairmount Line") == "Fairmount Line"
+      assert label.("MBTA", nil, "Boston - Worcester") == "MBTA"
+      assert label.("SNCF", "601A", "Paris - Lyon TGV") == "SNCF"
+    end
+  end
+
+  describe "a line's long name" do
+    test "is left out when it says nothing more than the line or its agency" do
+      for {short, long} <- [{"Central", "central"}, {"5", "Acme"}, {"5", "lijn"}] do
+        assert [%{long_name: nil}] =
+                 Identity.lines([
+                   route("1", "Acme", @track, short_name: short, long_name: long)
+                 ])
+      end
+
+      assert [%{long_name: "6 Avenue Express"}] =
+               Identity.lines([
+                 route("B", "MTA", @track, short_name: "B", long_name: "6 Avenue Express")
+               ])
+    end
+  end
+
+  describe "Identity.line_index/1" do
+    test "finds a station's route in the line drawn for it" do
+      routes = [
+        route("gw1", "Great Western Railway", @track, short_name: "GW1", color: "#111111"),
+        route("n", "MTA", @track, category: "metro", short_name: "N", color: "#FCCC0A"),
+        route("q", "MTA", @track, category: "metro", short_name: "Q", color: "#FCCC0A"),
+        # Two lines that share a name but not a colour.
+        route("r1", "Acme", @track, category: "tram", short_name: "1", color: "#112233"),
+        route("r2", "Acme", @track, category: "tram", short_name: "1", color: "#445566")
+      ]
+
+      index = Identity.line_index(routes)
+
+      find = fn category, agency, name, color ->
+        key = %{category: category, agency: agency, name: name, color: color}
+        index[Identity.line_index_key(key)]
+      end
+
+      assert find.("rail", "Great Western Railway", "GW1", "#111111") == %{
+               category: "rail",
+               agency: "Great Western Railway",
+               name: "Great Western Railway",
+               color: Identity.brand_color("Great Western Railway", "rail")
+             }
+
+      assert %{name: "N Q"} = find.("metro", "MTA", "Q", "#FCCC0A")
+      assert %{color: "#445566"} = find.("tram", "Acme", "1", "#445566")
+
+      drawn =
+        for line <- Identity.lines(routes),
+            do: Map.take(line, [:category, :agency, :name, :color])
+
+      assert Enum.all?(Map.values(index), &(&1 in drawn))
+    end
+  end
+
   describe "Display.drawn_lines/1" do
     test "draws a line's parallel tracks as one, each line on its own source geometry" do
       corridor = curve(0..100, fn i -> [-1.0 + i * 0.004, 51.4] end)

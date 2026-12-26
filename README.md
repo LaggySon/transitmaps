@@ -56,8 +56,19 @@ pg_ctl -D .pgdata -l .pgdata/pg.log start
 Every imported feed is an agency the map can draw. Its service area (the
 1st–99th percentile box of its stops) decides when the map considers it:
 the browser fetches each agency in or near the view per mode
-(`/api/routes.geojson?feed=ID&cats=rail&detail=low`), and merges stations
-of different agencies within 250 m into one interchange marker.
+(`/api/routes.geojson?feed=ID&cats=rail&detail=low`), and merges the
+stations of different agencies into one interchange marker when they are
+within 250 m and their names agree.
+
+Which stations are one place is decided by their names
+(`Transitmaps.StationNames`), compared by the words that tell one station
+from another. Within one agency, stations join when they are within 250 m
+and have the same name, or within 80 m and one name says all the other does;
+a bus stop or pier joins the nearest station within 50 m and never names it.
+Across agencies (`assets/js/station_merge.js`) a longer name also takes in
+the shorter ones within 250 m, unless its own agency has another station
+among them. Times Sq and Bryant Park stay two markers; King's Cross as
+three agencies name it is one.
 
 - Lines come in three details: `low` below zoom 8, `mid` below 11, and
   full detail from there, each simplified to under half a pixel. Zoomed in,

@@ -266,6 +266,85 @@ test("a basemap that fails to load can be retried", async ({page}) => {
   await expect(page.locator("#transit-map")).toHaveAttribute("data-transit-ready", "true")
 })
 
+const inMap = (page, read, arg) =>
+  page.evaluate(
+    ([source, value]) => {
+      const hook = Object.values(window.liveSocket.main.viewHooks).find((h) => h.map)
+      return new Function("hook", "arg", `return (${source})(hook, arg)`)(hook, value)
+    },
+    [read.toString(), arg]
+  )
+
+// An error while the style is on its way isn't the end of it: once the style
+// is there, nothing offers to load the map again over the one that works.
+test("the notice about the basemap goes once the basemap is there", async ({page}) => {
+  const release = {}
+  const hold = async (name, pattern, pass) => {
+    const held = new Promise((resolve) => (release[name] = resolve))
+    await page.route(pattern, (route) => held.then(() => pass(route)))
+  }
+  await hold("style", "**/tiles/styles/positron", (route) => route.continue())
+  await hold("lines", "**/api/*.geojson?*", (route) => route.fallback())
+  await page.reload()
+
+  const notice = page.locator("[data-map-notice]")
+  await page.waitForFunction(() => Object.values(window.liveSocket?.main?.viewHooks || {}).some((h) => h.map))
+  await inMap(page, (hook) => void hook.map.fire("error", {error: new Error("a passing failure")}))
+  await expect(notice).toBeVisible()
+
+  release.style()
+  await expect.poll(() => inMap(page, (hook) => hook.styleReady)).toBe(true)
+  await expect(notice).toBeHidden()
+
+  release.lines()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-transit-ready", "true", {timeout: 60_000})
+})
+
+// Pressing a credit must not fold it away from under the pointer; the first
+// touch of the map does, and says so to screen readers.
+test("the credits fold at the first touch of the map", async ({page}) => {
+  await inMap(page, (hook) => clearTimeout(hook.creditsTimer))
+  const credits = page.locator(".maplibregl-ctrl-attrib")
+  await inMap(page, (hook) => {
+    // As they are when the page opens, however long the map took to load.
+    const element = hook.el.querySelector(".maplibregl-ctrl-attrib")
+    element.classList.add("maplibregl-compact-show")
+    element.open = true
+    hook.el.removeEventListener("pointerdown", hook.foldCreditsHandler)
+    hook.el.addEventListener("pointerdown", hook.foldCreditsHandler)
+  })
+  const link = credits.getByRole("link").first()
+  await expect(link).toBeVisible()
+
+  await link.dispatchEvent("pointerdown", {bubbles: true})
+  await expect(link).toBeVisible()
+
+  await page.locator("#transit-map canvas").dispatchEvent("pointerdown", {bubbles: true})
+  await expect(link).toBeHidden()
+  await expect(credits).not.toHaveAttribute("open")
+
+  await credits.locator("summary").click()
+  await expect(link).toBeVisible()
+  await expect(credits).toHaveAttribute("open")
+})
+
+// Dark mode and back repaints the basemap's names, and leaves the lines' and
+// the stations' as they were.
+test("line and station names look the same after a change of theme", async ({page}) => {
+  const names = () =>
+    inMap(page, (hook) =>
+      ["metro-line-labels", "metro-station-labels"].map((id) =>
+        ["text-color", "text-halo-color", "text-halo-width"].map((property) => hook.map.getPaintProperty(id, property))
+      )
+    )
+  const before = await names()
+
+  await page.emulateMedia({colorScheme: "dark"})
+  await expect.poll(names).not.toEqual(before)
+  await page.emulateMedia({colorScheme: "light"})
+  await expect.poll(names).toEqual(before)
+})
+
 // A station served by two modes is named once, by the mode that labels it.
 test("a station served by two modes is named once", async ({page}) => {
   await page.route("**/api/stops.geojson?*", async (route) => {

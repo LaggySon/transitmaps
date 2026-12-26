@@ -125,7 +125,8 @@ export const lineNameColor = (palette) => {
     ? [">=", lineLuminance(), 4.5 * (background + 0.05) - 0.05]
     : ["<=", lineLuminance(), (background + 0.05) / 4.5 - 0.05]
 
-  return ["case", readable, ["get", "color"], palette.foreground]
+  // A colour that isn't one counts as readable above, and is the foreground here.
+  return ["case", readable, ["to-color", ["get", "color"], palette.foreground], palette.foreground]
 }
 
 // A line's own colour mixed `amount` of the way to `background` (an rgb()

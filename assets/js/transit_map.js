@@ -503,9 +503,12 @@ const TransitMap = {
     this.styleReady = false
     this.map.on("style.load", () => {
       this.styleReady = true
+      this.clearBasemapError()
       this.compactLoading()
       this.updateZoomReadout()
-      this.basemapLabelsId = this.map.getStyle().layers.find((layer) => layer.type === "symbol")?.id
+      const {layers} = this.map.getStyle()
+      this.basemapLayerIds = new Set(layers.map((layer) => layer.id))
+      this.basemapLabelsId = layers.find((layer) => layer.type === "symbol")?.id
       this.applyBasemap()
       // Places are added before any transit layer exists, which leaves every
       // pin below the lines and stations the map is actually about.
@@ -587,7 +590,7 @@ const TransitMap = {
     this.el.addEventListener("map:locate", this.locateHandler)
     this.el.addEventListener("map:set-zoom", this.setZoomHandler)
 
-    this.foldCreditsHandler = () => this.foldCredits()
+    this.foldCreditsHandler = (event) => this.foldCredits(event.target)
     CREDITS_FOLD_EVENTS.forEach((type) => this.el.addEventListener(type, this.foldCreditsHandler, {passive: true}))
 
     this.stopWatchingScheme = watchColorScheme(() => this.applyPalette())
@@ -630,26 +633,40 @@ const TransitMap = {
   // A basemap that will not load would leave "Loading map…" up for ever, so
   // the failure is named over the map instead, with a way to try again.
   showBasemapError() {
+    this.basemapFailed = true
     this.hideLoading()
     this.showMapNotice("The map failed to load.", () => this.retryBasemap())
   },
 
-  retryBasemap() {
-    this.showLoading("Loading map…", "Preparing the basemap")
-    this.map.setStyle(BASEMAP_STYLE)
+  // The style came in after all: a notice about it would offer to replace a
+  // map that works.
+  clearBasemapError() {
+    if (this.basemapFailed) this.hideMapNotice()
+    this.basemapFailed = false
   },
 
-  // On a small map the credits open over two lines at the bottom until the map
-  // is dragged. They fold on their own once the map has loaded for a few
-  // seconds, or at the visitor's first touch of it, whichever comes first.
-  foldCredits() {
+  retryBasemap() {
+    if (this.styleReady) return
+    this.showLoading("Loading map…", "Preparing the basemap")
+    this.map.setStyle(BASEMAP_STYLE, {diff: false})
+  },
+
+  // MapLibre leaves the credits open along the bottom, two lines of them on a
+  // phone, until the map is dragged. They fold on their own once the map has
+  // been up for a few seconds, or at the visitor's first touch of it,
+  // whichever comes first, but not while the visitor is on the credits.
+  foldCredits(touched = document.activeElement) {
+    const credits = this.el.querySelector(".maplibregl-ctrl-attrib")
+    if (credits?.contains(touched)) return
+
     clearTimeout(this.creditsTimer)
     this.creditsFolded = true
     CREDITS_FOLD_EVENTS.forEach((type) => this.el.removeEventListener(type, this.foldCreditsHandler))
+    if (!credits?.classList.contains("maplibregl-compact-show")) return
 
-    // Only a compact (small) map opens its credits; a wide one has nothing to fold.
-    const attribution = this.el.querySelector(".maplibregl-ctrl-attrib")
-    if (attribution?.classList.contains("maplibregl-compact")) attribution.classList.remove("maplibregl-compact-show")
+    credits.classList.remove("maplibregl-compact-show")
+    // What a screen reader says of it: MapLibre folds with the class alone.
+    credits.open = false
   },
 
   // The basemap's style is in. Whatever is still loading steps aside to a
@@ -830,6 +847,7 @@ const TransitMap = {
     }
 
     this.map.getStyle().layers.forEach((layer) => {
+      if (!this.basemapLayerIds.has(layer.id)) return
       const key = layer.id.replaceAll("-", "_")
 
       if (layer.type === "background") {
@@ -1735,7 +1753,8 @@ const TransitMap = {
       },
       paint: {
         "text-color": lineNameColor(this.palette),
-        "text-halo-color": withAlpha(this.palette.background, 0.96),
+        // Opaque: the name is read against this, not the line under it.
+        "text-halo-color": this.palette.background,
         "text-halo-width": 2.2,
         "text-halo-blur": 0.3,
       },
@@ -1837,16 +1856,15 @@ const TransitMap = {
   // Repaints a mode's layers from the current palette.
   paintCategory(cat) {
     const ids = layerIds(cat)
-    const halo = withAlpha(this.palette.background, 0.96)
 
     if (this.map.getLayer(ids.casing)) this.map.setFilter(ids.casing, this.casingFilter())
     this.setPaint(ids.casing, "line-color", this.casingColor())
     this.setPaint(ids.lineLabels, "text-color", lineNameColor(this.palette))
-    this.setPaint(ids.lineLabels, "text-halo-color", halo)
+    this.setPaint(ids.lineLabels, "text-halo-color", this.palette.background)
     this.setPaint(ids.stops, "circle-color", this.palette.background)
     this.setPaint(ids.stops, "circle-stroke-color", this.palette.foreground)
     this.setPaint(ids.labels, "text-color", this.palette.foreground)
-    this.setPaint(ids.labels, "text-halo-color", halo)
+    this.setPaint(ids.labels, "text-halo-color", withAlpha(this.palette.background, 0.96))
   },
 
   // Lines go under the basemap's place names, as on a printed transit map,

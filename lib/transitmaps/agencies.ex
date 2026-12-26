@@ -76,7 +76,8 @@ defmodule Transitmaps.Agencies do
     modes =
       from(r in Route,
         group_by: [r.feed_id, r.category],
-        select: {r.feed_id, %{category: r.category, routes: count(r.id), paths: count(r.geometry)}}
+        select:
+          {r.feed_id, %{category: r.category, routes: count(r.id), paths: count(r.geometry)}}
       )
       |> Repo.all()
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))

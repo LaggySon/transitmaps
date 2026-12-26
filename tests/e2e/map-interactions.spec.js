@@ -432,6 +432,39 @@ const inMap = (page, read, arg) =>
     [read.toString(), arg]
   )
 
+// At King's Cross one Belgian line stood beside ten named after their
+// operators, and its railway stood above them all.
+test("names a mode's operator only when it runs every line", async ({page}) => {
+  const operators = (lines) =>
+    inMap(
+      page,
+      (hook, given) => {
+        const lines = given.map(([name, agency]) => ({name, agency, category: "rail", color: "#1d4ed8"}))
+        const panel = new DOMParser().parseFromString(hook.stationPanelHtml({name: "Central", lines}), "text/html")
+        return [...panel.querySelectorAll(".tm-detail-operator")].map((element) => element.textContent)
+      },
+      lines
+    )
+
+  expect(await operators([["S1", "City Rail"], ["S2", "City Rail"]])).toEqual(["City Rail"])
+  expect(await operators([["Lumo", "Lumo"], ["TRN", "NMBS/SNCB"], ["Thameslink", "Thameslink"]])).toEqual([])
+  expect(await operators([["Lumo", "Lumo"]])).toEqual([])
+})
+
+test("the board says which agency's live times are missing", async ({page}) => {
+  await page.route("**/api/departures?*", (route) =>
+    route.fulfill({json: {...departuresFixture(), missing: ["Transport for London"]}})
+  )
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+  const box = await page.locator("#transit-map canvas").boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+  const board = page.locator("#station-panel-departures")
+  await expect(board.locator(".ui-notice")).toHaveText("No live times from Transport for London right now.")
+  await expect(board.locator(".tm-departures-updated")).toContainText("updated")
+  await expect(board.locator(".tm-departures > li").first()).toContainText("Stratford International")
+})
+
 // The strip about a lost connection takes some of the map's room, and goes as
 // the map is made.
 test("the map fills its box after a slow connection", async ({page}) => {

@@ -2867,10 +2867,11 @@ const TransitMap = {
   },
 
   // The operator to caption a mode group with — only when every line in the
-  // group shares one, so the header stays quiet at mixed-operator stations.
+  // group shares one, so the header stays quiet at mixed-operator stations. A
+  // line named after its operator has none here: it says so itself.
   sharedOperator(lines) {
-    const agencies = new Set(lines.map((line) => line.agency).filter(Boolean))
-    return agencies.size === 1 ? [...agencies][0] : null
+    const {agency} = lines[0]
+    return lines.every((line) => line.agency === agency) ? agency : null
   },
 }
 

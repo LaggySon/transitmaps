@@ -469,6 +469,8 @@ const TransitMap = {
     // A station picked in the search: jump to it, and open its details once
     // its stops are drawn (see openPendingStation).
     this.handleEvent("show-station", (station) => this.showStation(station))
+    // A line picked in the search, likewise (see openPendingLine).
+    this.handleEvent("show-line", (line) => this.showLine(line))
     this.handleEvent("fly-to", ({bounds}) => {
       this.map.fitBounds(bounds, {padding: this.mapPadding(), duration: 0})
     })
@@ -482,9 +484,11 @@ const TransitMap = {
       if (Number.isFinite(zoom)) this.map.jumpTo({zoom, ...(Array.isArray(center) ? {center} : {})})
     }
 
-    // Escape lets a focused line go (the menu has its own Escape).
+    // Escape lets a focused line go (the menu has its own Escape), unless the
+    // search box already dealt with it.
     this.escapeHandler = (event) => {
-      if (event.key !== "Escape" || !(this.focus || this.popupOnClose || this.popupElement())) return
+      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (!(this.focus || this.popupOnClose || this.popupElement())) return
       this.closePopup()
       this.clearFocus()
     }
@@ -684,16 +688,17 @@ const TransitMap = {
     if (readout) readout.textContent = `z${zoom.toFixed(1)}`
   },
 
-  // Room for what sits over the map: the filter button (and its menu when
-  // it is open beside a wide map) at the top-left, the controls on the right.
+  // Room for what sits over the map: the search box at the top-left (and the
+  // results or the filters, when one is open beside a wide map), the controls
+  // on the right.
   mapPadding() {
     if (this.narrow()) {
       const panel = this.el.querySelector("[data-map-detail]:not([hidden])")
       return {top: 56, right: 24, bottom: panel ? panel.offsetHeight + 24 : 72, left: 24}
     }
 
-    const menu = document.getElementById("map-menu")
-    const left = menu ? Math.round(menu.getBoundingClientRect().right) + 24 : 32
+    const open = document.querySelector("#search-results, #map-menu")
+    const left = open ? Math.round(open.getBoundingClientRect().right) + 24 : 32
     return {top: 56, right: 64, bottom: 32, left}
   },
 
@@ -1008,10 +1013,15 @@ const TransitMap = {
   // load, so a follow-up round doesn't ask for them again straight away.
   syncLayers(skip = new Set()) {
     const inView = this.feedsNear(0)
-    const viewKey = inView.join(",")
+    const [west, south, east, north] = this.viewBox(0).map((degrees) => Number(degrees.toFixed(4)))
+    const bounds = [
+      [west, south],
+      [east, north],
+    ]
+    const viewKey = `${inView.join(",")}|${bounds}`
     if (viewKey !== this.reportedView) {
       this.reportedView = viewKey
-      this.pushEvent("view", {feeds: inView})
+      this.pushEvent("view", {feeds: inView, bounds})
     }
 
     const missing = this.wantedKeys().filter((key) => !this.feedData.has(key) && !skip.has(key))
@@ -1060,6 +1070,7 @@ const TransitMap = {
       }
       if (this.map.loaded()) this.announceIdle()
       this.openPendingStation(true)
+      this.openPendingLine(true)
     })
   },
 
@@ -1087,6 +1098,40 @@ const TransitMap = {
           `<p class="tm-popup-empty">No lines to show here. Its agency or mode may be switched off in Filters.</p></div>`
       )
     }
+  },
+
+  // Opens the searched-for line's details once its track has loaded, at its
+  // point nearest the middle of the view. If the view has finished loading
+  // without it (its agency or mode is switched off), it is forgotten.
+  openPendingLine(settled = false) {
+    const pending = this.pendingLine
+    if (!pending || this.map.isMoving() || this.dataLoading) return
+
+    const {category, agency, name, color} = pending
+    const features = [{agency, name, color}, {agency, name}]
+      .map((fields) => this.featuresMatching({category, fields}))
+      .find((matching) => matching.length > 0)
+
+    if (!features) {
+      if (settled) this.pendingLine = null
+      return
+    }
+
+    this.pendingLine = null
+    const middle = this.map.getCenter()
+    const [kx, ky] = kmScale(middle.lat)
+    let nearest = null
+    let best = Infinity
+
+    features.forEach(({geometry, properties}) => {
+      const parts = geometry.type === "LineString" ? [geometry.coordinates] : geometry.coordinates
+      parts.flat().forEach(([lng, lat]) => {
+        const km = Math.hypot((lng - middle.lng) * kx, (lat - middle.lat) * ky)
+        if (km < best) [best, nearest] = [km, {lngLat: {lng, lat}, properties}]
+      })
+    })
+
+    if (nearest) this.openLinePopup(nearest.lngLat, nearest.properties, category)
   },
 
   // A station can be opened while some of its agencies are still loading.
@@ -1245,6 +1290,7 @@ const TransitMap = {
 
     MODE_ORDER.forEach((cat) => (this.enabled.has(cat) ? this.setCategoryVisibility(cat) : this.hideCategory(cat)))
     this.openPendingStation()
+    this.openPendingLine()
     this.updateOpenStation()
     this.applyFocus()
   },
@@ -1843,8 +1889,19 @@ const TransitMap = {
   // run) and opens its details once its stops are drawn.
   showStation({lng, lat, name, title}) {
     this.closePopup()
+    this.pendingLine = null
     this.pendingStation = {lng, lat, name, title}
     this.map.jumpTo({center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15)})
+  },
+
+  // Frames a line picked in the search, and opens its details once it is
+  // drawn.
+  showLine({bounds, ...line}) {
+    this.closePopup()
+    this.clearFocus()
+    this.pendingStation = null
+    this.pendingLine = line
+    this.map.fitBounds(bounds, {padding: this.mapPadding(), duration: 0})
   },
 
   // A station's details: its departures, when it has any to show, and its

@@ -24,35 +24,29 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/transitmaps"
 import TransitMap from "./transit_map"
+import SearchBox from "./search_box"
+import ModalDialog from "./modal_dialog"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, TransitMap},
+  hooks: {...colocatedHooks, TransitMap, SearchBox, ModalDialog},
 })
 
-// "/" jumps to the agency search from anywhere but a field (DESIGN.md
-// section 12.4), opening the filter menu first if it is closed.
+// "/" jumps to the search box from anywhere but a field (DESIGN.md section
+// 12.4).
 window.addEventListener("keydown", (event) => {
   if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return
   if (event.target.closest?.("input, textarea, select, [contenteditable]")) return
 
-  const search = () => document.querySelector("#agency-search input")
+  const search = document.querySelector("#search-input")
+  if (!search) return
   event.preventDefault()
-  if (search()) return search().focus()
-
-  document.querySelector("#map-menu-button")?.click()
-  const observer = new MutationObserver(() => {
-    if (!search()) return
-    observer.disconnect()
-    search().focus()
-  })
-  observer.observe(document.body, {childList: true, subtree: true})
-  setTimeout(() => observer.disconnect(), 3000)
+  search.focus()
 })
 
-window.addEventListener("phx:focus-search", () => document.querySelector("#agency-search input")?.focus())
+window.addEventListener("phx:focus-search", () => document.querySelector("#search-input")?.focus())
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()

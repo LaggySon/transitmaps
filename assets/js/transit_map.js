@@ -446,6 +446,7 @@ const TransitMap = {
     this.stopWatchingScheme = watchColorScheme(() => this.applyPalette())
 
     this.map.on("click", (event) => this.handleMapClick(event))
+    this.bindPointer([FOCUS_STOPS_ID, FOCUS_STOP_LABELS_ID])
     this.el.querySelector("[data-map-detail-close]")?.addEventListener("click", () => this.closePopup())
 
     this.el.querySelector("[data-map-notice-dismiss]")?.addEventListener("click", () => this.hideMapNotice())
@@ -751,10 +752,11 @@ const TransitMap = {
     this.map.on("mouseleave", PLACES_LAYER_ID, setPointer(false))
   },
 
-  // One handler for every click or tap on the map. It looks for a station,
-  // then a line, then a place within a thumb's reach of the point (a station
-  // marker is a few pixels wide) and opens the nearest; a click on nothing
-  // closes what is open.
+  // One handler for every click or tap on the map. It looks for a station (its
+  // marker, then its name), then a line, then a place within a thumb's reach of
+  // the point (a station marker is a few pixels wide) and opens the nearest; a
+  // click on nothing closes what is open. While a train's run is picked out,
+  // its own stops and track come first.
   handleMapClick(event) {
     const reach = window.matchMedia("(pointer: coarse)").matches ? 16 : 6
     const {x, y} = event.point
@@ -769,7 +771,22 @@ const TransitMap = {
         })
         .sort((a, b) => a.distance - b.distance)[0]?.feature
 
-    const station = nearest(this.map.queryRenderedFeatures(box, {layers: shown(MODE_ORDER.map((cat) => layerIds(cat).stops))}))
+    const within = (ids) => this.map.queryRenderedFeatures(box, {layers: shown(ids)})
+
+    if (this.departureBoard?.serviceView && this.focus?.stops) {
+      const stop = nearest(within([FOCUS_STOPS_ID, FOCUS_STOP_LABELS_ID]))
+      if (stop) {
+        this.selectRunStop(stop.properties)
+        return
+      }
+      // The picked out track keeps things as they are.
+      if (within([FOCUS_LINE_ID, FOCUS_CASING_ID]).length > 0) return
+    }
+
+    const station =
+      nearest(within(MODE_ORDER.map((cat) => layerIds(cat).stops))) ||
+      nearest(within(MODE_ORDER.map((cat) => layerIds(cat).labels))) ||
+      this.focusedLineStation(nearest(within([FOCUS_STOP_LABELS_ID])))
     if (station) {
       const [lng, lat] = station.geometry.coordinates
       this.openStationPopup({lng, lat}, station.properties)
@@ -791,6 +808,19 @@ const TransitMap = {
     }
 
     this.closePopup()
+  },
+
+  // A stop picked on the map opens in the run, on whichever tab is showing.
+  selectRunStop({station, name}) {
+    const tab = this.popupElement()?.querySelector("#station-tab-departures")
+    if (tab?.getAttribute("aria-selected") === "false") tab.click()
+    this.departureBoard.selectStop({station, name})
+  },
+
+  // The map's station named by one of a focused line's labels.
+  focusedLineStation(label) {
+    if (!label || this.focus?.stops) return null
+    return (this.stationFeatures || []).find((station) => station.properties.slot === label.properties.slot)
   },
 
   openLinePopup(lngLat, props, cat) {
@@ -1432,6 +1462,10 @@ const TransitMap = {
         geometry: point.geometry,
         properties: {
           name: point.properties.name,
+          // What a tap on the name opens: a run's stop (`station`), or the
+          // map's station under a clicked line (`slot`).
+          station: point.properties.station ?? null,
+          slot: point.properties.slot ?? null,
           terminus,
           interchange: point.properties.interchange ?? 1,
           anchors: labelAnchors(choices),
@@ -1701,8 +1735,13 @@ const TransitMap = {
 
   bindPopups(cat) {
     const ids = layerIds(cat)
+    this.bindPointer([ids.stops, ids.labels, ids.line])
+  },
+
+  // The pointer says what can be clicked.
+  bindPointer(layers) {
     const setPointer = (on) => () => (this.map.getCanvas().style.cursor = on ? "pointer" : "")
-    ;[ids.stops, ids.line].forEach((id) => {
+    layers.forEach((id) => {
       this.map.on("mouseenter", id, setPointer(true))
       this.map.on("mouseleave", id, setPointer(false))
     })

@@ -7,6 +7,9 @@ defmodule Transitmaps.Departures do
 
   The map's station markers merge stops of several agencies, so a request
   names every stop under a marker and gets one list back, in time order.
+  Metro, tram and bus trains, and any with no timetable, are turn-up
+  services: they are ordered by when they will really leave. The rest keep
+  their timetable order.
 
   A timetable counts each day's times from noon minus 12 hours, local
   time, so a train "at 25:10" on Monday leaves at ten past one on Tuesday
@@ -21,6 +24,8 @@ defmodule Transitmaps.Departures do
   alias Transitmaps.Realtime
   alias Transitmaps.Realtime.Tfl
   alias Transitmaps.Repo
+  alias Transitmaps.Search
+  alias Transitmaps.StationNames
 
   @max_stops 24
   @max_limit 60
@@ -30,25 +35,35 @@ defmodule Transitmaps.Departures do
   # live times could have it running late.
   @late_window 3 * 3600
 
+  # A turn-up train due this soon by the timetable is read even when many are
+  # due before it, as live times could have it running early.
+  @early_window 15 * 60
+
+  @turn_up_categories ~w(metro tram bus)
+  @rail_family ~w(metro tram rail intercity)
+
   @doc """
   The next departures from stops `stop_ids` (`stops` rows), at most
   `:limit` of them (default #{@default_limit}, at most #{@max_limit}), as
-  `%{departures, more, timezone, live, updated_at, timetable}`:
+  `%{departures, more, timezone, live, updated_at, timetable, now}`:
 
     * `departures` — `%{time, scheduled, delay, status, destination,
-      platform, line, service}`, `time` (when it leaves, live or not) and
+      platform, line, service, turn_up}`, `time` (when it leaves, live or not) and
       `scheduled` as Unix times and `status` one of `"on_time"`, `"late"`,
       `"early"`, `"cancelled"`, `"scheduled"` (no live time) or `"live"` (a
       live time with no timetable to compare to), and `service` what
       `Transitmaps.Services.show/2` opens the trip's whole run with (nil
-      for TfL's live arrivals)
+      for TfL's live arrivals) and `turn_up` whether riders go by the wait
+      rather than the timetable
     * `more` — whether later departures were left out
-    * `timezone` — the stations' time zone, to show the times in
+    * `timezone` — the stations' time zone, to show the times in (the most
+      common one where they differ)
     * `live` — `"live"` when live times came in, `"unavailable"` when the
       agency's live feed couldn't be reached, `"none"` when it has none
     * `updated_at` — when the live times were fetched (Unix), or nil
     * `timetable` — `"ok"`, `"expired"` (the import is older than its
       timetable runs), or `"none"`
+    * `now` — the time (Unix) the list was made, to count from
 
   `:now` sets the time (Unix) the departures follow (in tests).
   """
@@ -63,16 +78,22 @@ defmodule Transitmaps.Departures do
       |> Enum.group_by(fn {_stop, feed, _departures} -> feed end, fn {stop, _feed, departures} ->
         {stop, departures}
       end)
-      |> Enum.map(fn {feed, feed_stops} -> feed_departures(feed, feed_stops, now, limit) end)
+      |> Enum.map(fn {feed, feed_stops} ->
+        result = feed_departures(feed, feed_stops, now, limit)
+        %{result | departures: Enum.map(result.departures, &Map.put(&1, :feed, feed))}
+      end)
 
     departures =
       results
       |> Enum.flat_map(& &1.departures)
       |> drop_doubles()
       |> Enum.filter(&(&1.time >= now or (&1.status == "cancelled" and &1.scheduled >= now)))
-      # In timetable order, as a departure board lists them: a late train
-      # keeps its place and says how late it is.
-      |> Enum.sort_by(&{&1.scheduled || &1.time, &1.time, &1.destination || ""})
+      |> Enum.map(&Map.put(&1, :turn_up, turn_up?(&1)))
+      # A timetabled train keeps its place and says how late it is; a turn-up
+      # one is listed where it will leave.
+      |> Enum.sort_by(
+        &{if(&1.turn_up, do: &1.time, else: &1.scheduled), &1.time, &1.destination || ""}
+      )
 
     %{
       departures: Enum.take(departures, limit),
@@ -81,9 +102,13 @@ defmodule Transitmaps.Departures do
       live: live_status(results),
       updated_at:
         results |> Enum.map(& &1.updated_at) |> Enum.reject(&is_nil/1) |> Enum.min(fn -> nil end),
-      timetable: timetable_status(results)
+      timetable: timetable_status(results),
+      now: now
     }
   end
+
+  defp turn_up?(departure),
+    do: departure.line.category in @turn_up_categories or departure.scheduled == nil
 
   defp load([]), do: []
 
@@ -221,13 +246,20 @@ defmodule Transitmaps.Departures do
     end
   end
 
-  # The board lists trains in timetable order, so only the next `limit`
-  # still to come can be on it, and the ones already due that may be
-  # running late. A few spare cover early running and two agencies listing
-  # one train.
+  # Only the next `limit` still to come can be on the board, and the ones
+  # already due that may be running late. A few spare cover early running and
+  # two agencies listing one train. Turn-up trains are ordered by their live
+  # times, so any due soon is kept too.
   defp shortlist(departures, now, limit) do
     {due, to_come} = Enum.split_with(departures, &(&1.scheduled < now))
-    due ++ (to_come |> Enum.sort_by(& &1.scheduled) |> Enum.take(limit + 5))
+    {next, later} = to_come |> Enum.sort_by(& &1.scheduled) |> Enum.split(limit + 5)
+
+    soon =
+      Enum.filter(later, fn departure ->
+        departure.scheduled <= now + @early_window and turn_up?(departure)
+      end)
+
+    due ++ next ++ soon
   end
 
   # The timetable's departures from `since`, today's and tomorrow's (and
@@ -273,7 +305,7 @@ defmodule Transitmaps.Departures do
         trip_id: trip_id,
         seq: seq,
         stop_id: stop_id,
-        destination: destination,
+        destination: StationNames.display(destination),
         platform: platform,
         line: present_line(line),
         service: service(feed, trip_id, date, seq, base + seconds)
@@ -309,24 +341,15 @@ defmodule Transitmaps.Departures do
   end
 
   @doc """
-  A route as a departure board names it: its number or name, or, for a
-  train whose route is just its stops ("Bedford - Brighton"), its
-  operator. Colours follow the lines the map draws.
+  A route as a departure board names it (`Identity.route_label/1`). Colours
+  follow the lines the map draws.
   """
   def present_line(line) do
     agency = line.agency_name
     category = line.category
 
-    name =
-      cond do
-        present?(line.short_name) -> line.short_name
-        category in ~w(rail intercity) and present?(agency) -> agency
-        present?(line.long_name) -> line.long_name
-        true -> agency
-      end
-
     %{
-      name: name,
+      name: Identity.route_label(line),
       agency: agency,
       category: category,
       color:
@@ -372,8 +395,9 @@ defmodule Transitmaps.Departures do
 
   # A station two agencies list (King's Cross in National Rail's timetable
   # and in TfL's live arrivals, or one train in two feeds) shows each train
-  # once: a line with live arrivals drops its timetable copies, and the same
-  # line to the same place at the same time is one departure.
+  # once: a line with live arrivals drops its timetable copies, one train in
+  # two agencies' timetables is joined, and the same line to the same place at
+  # the same time is one departure.
   defp drop_doubles(departures) do
     live_lines =
       for %{status: "live", line: line} <- departures,
@@ -386,8 +410,74 @@ defmodule Transitmaps.Departures do
         (MapSet.member?(live_lines, String.downcase(departure.line.name || "")) or
            MapSet.member?(live_lines, String.downcase(departure.line.agency || "")))
     end)
+    |> join_feeds()
     |> Enum.uniq_by(&{&1.scheduled || &1.time, &1.line.name, &1.destination})
-    |> Enum.map(&Map.delete(&1, :live?))
+    |> Enum.map(&Map.drop(&1, [:live?, :feed]))
+  end
+
+  # Two agencies' feeds can each list one train under their own names for it
+  # ("NS International" and "Eurostar"). It is one train when both are
+  # rail-family, due in the same minute, and one destination says the other;
+  # anything less sure stays as two.
+  defp join_feeds(departures) do
+    {trains, rest} =
+      Enum.split_with(departures, &(&1.scheduled != nil and &1.line.category in @rail_family))
+
+    joined =
+      trains
+      |> Enum.group_by(&div(&1.scheduled, 60))
+      |> Enum.flat_map(fn {_minute, due} -> join_minute(due) end)
+
+    joined ++ rest
+  end
+
+  # One minute's trains. Most minutes are one feed's, with nothing to join.
+  defp join_minute(departures) do
+    if match?([_], Enum.uniq_by(departures, & &1.feed.id)) do
+      departures
+    else
+      departures
+      |> Enum.sort_by(&preference/1)
+      |> Enum.reduce([], fn departure, kept ->
+        case Enum.find_index(kept, &same_train?(&1, departure)) do
+          nil -> kept ++ [Map.put(departure, :feed_ids, [departure.feed.id])]
+          index -> List.update_at(kept, index, &join(&1, departure))
+        end
+      end)
+      |> Enum.map(&Map.delete(&1, :feed_ids))
+    end
+  end
+
+  # Which copy of a train to keep, the lowest first: one with a live time,
+  # from the operator's own feed, with a run to open, with a platform.
+  defp preference(departure) do
+    {not departure.live?, not own_feed?(departure), departure.service == nil,
+     departure.platform == nil}
+  end
+
+  defp own_feed?(%{feed: %{label: label}, line: %{agency: agency}})
+       when is_binary(label) and is_binary(agency) and agency != "",
+       do: String.contains?(Search.fold(label), Search.fold(agency))
+
+  defp own_feed?(_departure), do: false
+
+  # A feed already in a train has said it once: its other train to the same
+  # place that minute is another train.
+  defp same_train?(%{destination: a, feed_ids: feed_ids}, %{destination: b, feed: feed})
+       when is_binary(a) and is_binary(b) do
+    feed.id not in feed_ids and
+      (StationNames.same?(a, b) or StationNames.covers?(a, b) or StationNames.covers?(b, a))
+  end
+
+  defp same_train?(_kept, _departure), do: false
+
+  defp join(kept, departure) do
+    %{
+      kept
+      | platform: kept.platform || departure.platform,
+        service: kept.service || departure.service,
+        feed_ids: [departure.feed.id | kept.feed_ids]
+    }
   end
 
   defp live_status(results) do
@@ -411,9 +501,13 @@ defmodule Transitmaps.Departures do
   end
 
   defp timezone(stops) do
-    Enum.find_value(stops, "Etc/UTC", fn {_stop, feed, _departures} ->
-      if feed.timezone && valid_timezone(feed.timezone) == feed.timezone, do: feed.timezone
+    stops
+    |> Enum.map(fn {stop, feed, _departures} ->
+      valid_timezone(stop.timezone || feed.timezone)
     end)
+    |> Enum.frequencies()
+    |> Enum.max_by(&elem(&1, 1), fn -> {"Etc/UTC", 0} end)
+    |> elem(0)
   end
 
   @doc "`timezone` when it is one, or UTC."
@@ -425,6 +519,4 @@ defmodule Transitmaps.Departures do
       {:error, _} -> "Etc/UTC"
     end
   end
-
-  defp present?(value), do: is_binary(value) and value != ""
 end

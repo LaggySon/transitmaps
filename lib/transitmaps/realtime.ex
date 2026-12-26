@@ -6,8 +6,9 @@ defmodule Transitmaps.Realtime do
 
   A feed is fetched when a visitor opens one of its stations, and again
   when a station asks after `@fresh_ms`; nobody looking means no requests.
-  While a refresh runs, the previous copy (up to `@usable_ms` old) is used,
-  and a copy nobody has read for `@idle_ms` is dropped.
+  While a refresh runs, a copy up to `@stale_ms` old is used. An older one
+  waits a moment for the refresh and is used (up to `@usable_ms` old) only
+  when that doesn't come. A copy nobody has read for `@idle_ms` is dropped.
 
   Each fetch is indexed by trip (`Transitmaps.Realtime.GtfsRt.index/1`)
   into an ETS table under a new generation, which then replaces the old
@@ -29,6 +30,8 @@ defmodule Transitmaps.Realtime do
   @tasks __MODULE__.Tasks
 
   @fresh_ms :timer.seconds(30)
+  @stale_ms :timer.seconds(60)
+  @refresh_wait_ms :timer.seconds(3)
   @usable_ms :timer.minutes(5)
   @idle_ms :timer.minutes(10)
   @retry_ms :timer.seconds(30)
@@ -107,9 +110,13 @@ defmodule Transitmaps.Realtime do
           entry
 
         [{_id, _gen, fetched_at, _fetched_unix, _used} = entry]
-        when now - fetched_at < @usable_ms ->
+        when now - fetched_at < @stale_ms ->
           GenServer.cast(__MODULE__, {:refresh, feed.id, urls})
           entry
+
+        [{_id, _gen, fetched_at, _fetched_unix, _used} = entry]
+        when now - fetched_at < @usable_ms ->
+          wait_for_refresh(feed.id, urls, entry)
 
         _missing_or_old ->
           wait_for_fetch(feed.id, urls)
@@ -146,6 +153,21 @@ defmodule Transitmaps.Realtime do
 
       :error ->
         nil
+    end
+  end
+
+  # The new copy if it comes within `@refresh_wait_ms`, else the old one.
+  # The fetch carries on either way.
+  defp wait_for_refresh(feed_id, urls, old) do
+    try do
+      GenServer.call(__MODULE__, {:fetch, feed_id, urls}, @refresh_wait_ms)
+    catch
+      :exit, {:timeout, _call} -> :error
+    end
+
+    case :ets.lookup(@feeds, feed_id) do
+      [entry] -> entry
+      [] -> old
     end
   end
 

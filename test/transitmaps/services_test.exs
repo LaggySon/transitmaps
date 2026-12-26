@@ -140,6 +140,31 @@ defmodule Transitmaps.ServicesTest do
            ]
   end
 
+  test "a run across time zones says each call's, and starts in the first's",
+       %{tmp_dir: dir} do
+    stops =
+      {"stops.txt",
+       "stop_id,stop_name,stop_lat,stop_lon,location_type,stop_timezone\n" <>
+         "ST1,LONDON PANCRAS,51.50,-0.20,0,\n" <>
+         "ST2,Station 2,51.52,-0.10,0,Europe/Paris\n" <>
+         "ST3,BRUSSELS MIDI,51.54,0.00,0,Europe/Brussels\n"}
+
+    {_feed, ids} = import_tiny!(dir, files: [stops])
+    %{departures: [departure | _]} = Departures.list([ids["ST1"]], now: @now)
+
+    assert departure.destination == "Brussels Midi"
+
+    result = show!(departure.service)
+    assert result.timezone == "Europe/London"
+    assert result.destination == "Brussels Midi"
+
+    assert Enum.map(result.calls, &{&1.name, &1.timezone, &1.scheduled}) == [
+             {"London Pancras", "Europe/London", at(~T[08:01:00])},
+             {"Station 2", "Europe/Paris", at(~T[08:02:00])},
+             {"Brussels Midi", "Europe/Brussels", at(~T[08:03:00])}
+           ]
+  end
+
   describe "path/1" do
     test "a service's run follows its line's track from its first stop to its last",
          %{tmp_dir: dir} do
@@ -170,6 +195,7 @@ defmodule Transitmaps.ServicesTest do
       assert near?(start, [-0.2, 51.5])
       assert near?(last.geometry.coordinates, [0.0, 51.54])
       assert first.properties.terminus and last.properties.terminus
+      assert Enum.all?(stops, &is_integer(&1.properties.station))
       assert Enum.all?(stops, &is_binary(&1.properties.name))
     end
 

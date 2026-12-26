@@ -102,7 +102,7 @@ defmodule Transitmaps.Services.Tfl do
           %{
             type: "Feature",
             geometry: %{type: "Point", coordinates: [station.lng, station.lat]},
-            properties: %{name: station.name, terminus: index in [0, last]}
+            properties: %{name: station.name, station: station.id, terminus: index in [0, last]}
           }
         end)
 

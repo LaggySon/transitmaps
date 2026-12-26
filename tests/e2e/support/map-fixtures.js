@@ -29,13 +29,14 @@ const stopFeature = (name, coordinates, color, category, ids) => ({
 })
 
 // London Central's departures: one on time, one late, one cancelled.
-const departuresFixture = () => {
+export const departuresFixture = () => {
   const now = Math.floor(Date.now() / 1000)
   const line = {name: "Rail Line", agency: "Visual Transit", category: "rail", color: CATEGORY_COLORS.rail}
   return {
     timezone: "Europe/London",
     live: "live",
     updated_at: now - 5,
+    now,
     timetable: "ok",
     more: true,
     departures: [
@@ -105,8 +106,8 @@ export const mockTransitApis = async (page) => {
   // The first departure's run: London Central to Stratford International.
   await page.route("**/api/service?*", async (route) => {
     const now = Math.floor(Date.now() / 1000)
-    const call = (name, [lng, lat], time) => ({
-      name, station: null, lng, lat, platform: null, arrival: time, departure: time,
+    const call = (name, station, [lng, lat], time) => ({
+      name, station, lng, lat, platform: null, arrival: time, departure: time,
       scheduled: time, time, delay: null, status: "scheduled", pickup: true, drop_off: true,
     })
     await route.fulfill({
@@ -120,8 +121,8 @@ export const mockTransitApis = async (page) => {
         updated_at: null,
         cancelled: false,
         calls: [
-          call("London Central", ROUTE_COORDINATES[2], now + 240),
-          call("Stratford International", ROUTE_COORDINATES[3], now + 840),
+          call("London Central", 1, ROUTE_COORDINATES[2], now + 240),
+          call("Stratford International", 2, ROUTE_COORDINATES[3], now + 840),
         ],
       }),
     })
@@ -142,10 +143,10 @@ export const mockTransitApis = async (page) => {
         stops: [
           ["London Central", ROUTE_COORDINATES[2]],
           ["Stratford International", ROUTE_COORDINATES[3]],
-        ].map(([name, coordinates]) => ({
+        ].map(([name, coordinates], index) => ({
           type: "Feature",
           geometry: {type: "Point", coordinates},
-          properties: {name, terminus: true},
+          properties: {name, terminus: true, station: index + 1},
         })),
       }),
     })

@@ -3,10 +3,24 @@
 // platforms, and live times where the agency publishes them. It takes the
 // board's place in the popup until "Back to departures". With live times
 // it asks /api/service again every 30 seconds; a timetable alone doesn't
-// change, so it is read once. Each stop shows its time and name; opening it
-// shows its platform and the rest, and a way to its station on the map.
+// change, so it is read once. Each stop shows its time, in its own station's
+// zone, and its name; opening it shows its platform and the rest, and a way
+// to its station on the map.
 
-import {REFRESH_MS, DEPARTURE_STATES, minutes, escapeHtml, safeColor, clockFormat, dayFormat, dayKey} from "./departure_format"
+import {
+  REFRESH_MS,
+  DEPARTURE_STATES,
+  escapeHtml,
+  safeColor,
+  clockFormat,
+  dayFormat,
+  dayKey,
+  zoneName,
+  utcOffset,
+  serverNow,
+  liveAgeHtml,
+  tickLiveAge,
+} from "./departure_format"
 
 // A stop counts as passed this long after the train leaves it.
 const PASSED_AFTER_S = 30
@@ -14,11 +28,13 @@ const PASSED_AFTER_S = 30
 export class ServiceTimetable {
   // `service` is the departure's service, `here` the ids of the station it
   // was opened from, `onBack` returns to the board and `onStation` opens a
-  // stop's station on the map.
-  constructor(panel, service, {here = [], onBack, onStation} = {}) {
+  // stop's station on the map. `clockOffset` is how far the server's clock is
+  // ahead of the browser's, as the board found it.
+  constructor(panel, service, {here = [], clockOffset = 0, onBack, onStation} = {}) {
     this.panel = panel
     this.service = service
     this.here = new Set(here)
+    this.clockOffset = clockOffset
     this.onBack = onBack
     this.onStation = onStation
     this.result = null
@@ -27,6 +43,8 @@ export class ServiceTimetable {
     this.placed = false
     // The stops opened to show their details, kept across refreshes.
     this.expanded = new Set()
+    // The stop picked on the map before the stops were loaded.
+    this.pendingStop = null
   }
 
   start() {
@@ -36,13 +54,50 @@ export class ServiceTimetable {
     this.bind()
     this.panel.querySelector("[data-service-back]")?.focus()
     this.load()
+    this.ageTimer = setInterval(() => tickLiveAge(this.panel, serverNow(this.clockOffset)), 1000)
   }
 
   stop() {
     this.stopped = true
     this.panel.classList.remove("tm-service-panel")
     clearInterval(this.refreshTimer)
+    clearInterval(this.ageTimer)
     this.controller?.abort()
+  }
+
+  // Opens the stop picked on the map, brings it into view and focuses it.
+  selectStop({station, name}) {
+    const calls = this.result?.calls
+    this.pendingStop = calls ? null : {station, name}
+    if (!calls) return
+
+    let index = calls.findIndex((call) => station != null && call.station === station)
+    if (index < 0) index = calls.findIndex((call) => call.name === name)
+    const button = this.panel.querySelector(`[data-service-call="${index}"]`)
+    if (!button) return
+
+    this.setOpen(button, index, true)
+    const list = this.panel.querySelector(".tm-service")
+    const row = button.closest(".tm-call")
+    list.scrollTop = Math.max(0, row.offsetTop - list.offsetTop - list.clientHeight / 3)
+
+    // On a phone the panel around the board scrolls too. It is moved by hand:
+    // scrollIntoView would also shift the map's own boxes.
+    const panel = button.closest(".tm-detail")
+    if (panel) {
+      const [box, frame] = [row.getBoundingClientRect(), panel.getBoundingClientRect()]
+      if (box.top < frame.top) panel.scrollTop -= frame.top - box.top
+      else if (box.bottom > frame.bottom) panel.scrollTop += box.bottom - frame.bottom
+    }
+    button.focus({preventScroll: true})
+  }
+
+  setOpen(button, index, open) {
+    if (open) this.expanded.add(index)
+    else this.expanded.delete(index)
+    button.setAttribute("aria-expanded", String(open))
+    button.querySelector(".tm-call-mark").textContent = open ? "▾" : "▸"
+    this.panel.querySelector(`#tm-call-details-${index}`).hidden = !open
   }
 
   async load() {
@@ -130,15 +185,28 @@ export class ServiceTimetable {
     if (backFocused) this.panel.querySelector("[data-service-back]")?.focus({preventScroll: true})
     else if (focusedStation) this.panel.querySelector(`[data-service-station="${focusedStation}"]`)?.focus({preventScroll: true})
     else if (focusedCall) this.panel.querySelector(`[data-service-call="${focusedCall}"]`)?.focus({preventScroll: true})
+
+    if (this.pendingStop) this.selectStop(this.pendingStop)
+  }
+
+  // When the list has the train at a stop. As on the board, that is when a
+  // turn-up train will be there, and the timetable's time for any other.
+  shownTime(call) {
+    return this.result.turn_up ? call.time : call.scheduled
   }
 
   headHtml() {
-    const {line = {}, destination, live, timezone, cancelled, calls} = this.result
-    const first = calls.find((call) => call.scheduled)
+    const {line = {}, destination, live, updated_at: updatedAt, timezone, cancelled, calls} = this.result
+    const now = serverNow(this.clockOffset)
+    // The run's day is the one its first stop is on there.
+    const first = calls.find((call) => this.shownTime(call))
+    const zone = first?.timezone || timezone
+    const starts = first && new Date(this.shownTime(first) * 1000)
     const day =
-      first && dayKey(timezone).format(new Date(first.scheduled * 1000)) !== dayKey(timezone).format(new Date())
-        ? `<span class="ui-sep">·</span><span>${escapeHtml(dayFormat(timezone).format(new Date(first.scheduled * 1000)))}</span>`
+      starts && dayKey(zone).format(starts) !== dayKey(zone).format(new Date(now * 1000))
+        ? `<span class="ui-sep">·</span><span>${escapeHtml(dayFormat(zone).format(starts))}</span>`
         : ""
+    const age = live === "live" && updatedAt ? `<span class="tm-departure-line">${liveAgeHtml(updatedAt, now)}</span>` : ""
 
     const notice = cancelled
       ? `<div class="ui-notice" data-status="${DEPARTURE_STATES.cancelled.role}" role="status">This service is cancelled.</div>`
@@ -153,29 +221,62 @@ export class ServiceTimetable {
       `<span class="tm-swatch-line" style="--swatch: ${safeColor(line.color)}" aria-hidden="true"></span>` +
       `<span class="ui-truncate">${escapeHtml(line.name || "")}${line.agency && line.agency !== line.name ? ` · ${escapeHtml(line.agency)}` : ""}</span>` +
       day +
-      `</span></div>` +
+      `</span>${age}</div>` +
       notice
     )
   }
 
-  callsHtml() {
+  // Where the clocks change along the run, each change is named above the
+  // first stop it applies to, and the first zone above the first stop.
+  zoneRows() {
     const {calls, timezone} = this.result
-    const clock = clockFormat(timezone)
-    const now = Date.now() / 1000
+    const row = ({zone, at}, from) =>
+      `<li class="tm-departures-day ui-label">` +
+      escapeHtml(`${zone.split("/").pop().replace(/_/g, " ")} time${from} (${zoneName(zone, at)})`) +
+      `</li>`
+
+    // A stop without a time goes by the one before it.
+    const times = calls.map((call) => this.shownTime(call))
+    let time = times.find(Boolean) ?? serverNow(this.clockOffset)
+    const clocks = calls.map((call, index) => {
+      time = times[index] ?? time
+      const [zone, at] = [call.timezone || timezone, new Date(time * 1000)]
+      return {zone, at, offset: utcOffset(zone, at)}
+    })
+
+    const rows = clocks.map((clock, index) =>
+      index > 0 && clock.offset !== clocks[index - 1].offset ? row(clock, " from here") : ""
+    )
+    if (rows.some(Boolean)) rows[0] = row(clocks[0], "")
+    return rows
+  }
+
+  callsHtml() {
+    const {calls, timezone, live, turn_up: turnUp} = this.result
+    const now = serverNow(this.clockOffset)
     const last = calls.length - 1
+    const zoneRows = this.zoneRows()
 
     const rows = calls.map((call, index) => {
+      const clock = clockFormat(call.timezone || timezone)
       const state = DEPARTURE_STATES[call.status] || DEPARTURE_STATES.scheduled
-      const word = state.word(call, now)
-      const shown = call.scheduled ? clock.format(new Date(call.scheduled * 1000)) : "—"
-      const expected = call.scheduled && call.time !== call.scheduled ? clock.format(new Date(call.time * 1000)) : null
+      const format = (seconds) => (seconds ? clock.format(new Date(seconds * 1000)) : "—")
+      const context = {now, live: live === "live", expected: format(call.time)}
+      const time = this.shownTime(call)
+      const shown = format(time)
       const here = call.station != null && this.here.has(call.station)
       // A stop with no time can still be behind the train (a TfL run says so).
       const passed = call.status !== "cancelled" && (call.passed === true || (call.time != null && call.time + PASSED_AFTER_S < now))
+      // Once the train has been, its wait is over and a missing live time is
+      // no news. Nor is it where there is no time at all.
+      const silent = (passed || !time) && (call.status === "live" || call.status === "scheduled")
+      const word = silent ? "" : turnUp && call.status !== "live" ? state.wait(call, context) : state.word(call, context)
+      const spoken = state.spoken?.(call, context)
 
-      // A long stop shows when it arrives as well as when it leaves.
+      // A long stop shows when it arrives as well as when it leaves, by the
+      // timetable as the rest of the list.
       const arrives =
-        index > 0 && index < last && call.arrival && call.departure && call.departure - call.arrival >= 60
+        !turnUp && index > 0 && index < last && call.arrival && call.departure && call.departure - call.arrival >= 60
           ? `arr. ${clock.format(new Date(call.arrival * 1000))}`
           : null
       const only =
@@ -197,7 +298,7 @@ export class ServiceTimetable {
         `${shown} ${index === last ? "arrives at" : "leaves"} ${call.name}`,
         here ? "this station" : null,
         passed ? "passed" : null,
-        word ? (call.status === "late" ? `${minutes(call.delay)} minutes late, expected ${expected}` : word) : null,
+        spoken || word || null,
       ]
         .filter(Boolean)
         .join(", ")
@@ -206,7 +307,7 @@ export class ServiceTimetable {
       // its live time already has a word.
       const status = word
         ? `<span class="tm-departure-status" ${state.role ? `data-status="${state.role}"` : ""}` +
-          `${expected ? ` title="Expected ${escapeHtml(expected)}"` : ""}>${escapeHtml(word)}</span>`
+          `${spoken ? ` title="${escapeHtml(spoken)}"` : ""}>${escapeHtml(word)}</span>`
         : passed
           ? `<span class="tm-departure-status" title="Passed"><span aria-hidden="true">✓</span></span>`
           : `<span></span>`
@@ -219,7 +320,7 @@ export class ServiceTimetable {
       const attrs =
         `${here ? ` aria-current="location"` : ""}${passed ? " data-passed" : ""}${call.status === "cancelled" ? " data-cancelled" : ""}`
 
-      if (!openable) return `<li class="tm-call"${attrs} aria-label="${escapeHtml(label)}">${cells}<span></span></li>`
+      if (!openable) return `${zoneRows[index]}<li class="tm-call"${attrs} aria-label="${escapeHtml(label)}">${cells}<span></span></li>`
 
       const details =
         `<div class="tm-call-details" id="tm-call-details-${index}"${open ? "" : " hidden"}>` +
@@ -230,6 +331,7 @@ export class ServiceTimetable {
         `</div>`
 
       return (
+        zoneRows[index] +
         `<li class="tm-call"${attrs}>` +
         `<button type="button" class="tm-call-toggle" data-service-call="${index}" aria-expanded="${open}"` +
         ` aria-controls="tm-call-details-${index}" aria-label="${escapeHtml(label)}">` +
@@ -259,12 +361,7 @@ export class ServiceTimetable {
       button.addEventListener("click", (event) => {
         event.stopPropagation()
         const index = Number(button.getAttribute("data-service-call"))
-        const open = !this.expanded.has(index)
-        if (open) this.expanded.add(index)
-        else this.expanded.delete(index)
-        button.setAttribute("aria-expanded", String(open))
-        button.querySelector(".tm-call-mark").textContent = open ? "▾" : "▸"
-        this.panel.querySelector(`#tm-call-details-${index}`).hidden = !open
+        this.setOpen(button, index, !this.expanded.has(index))
       })
     )
 

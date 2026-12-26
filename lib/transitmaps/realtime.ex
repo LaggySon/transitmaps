@@ -6,8 +6,9 @@ defmodule Transitmaps.Realtime do
 
   A feed is fetched when a visitor opens one of its stations, and again
   when a station asks after `@fresh_ms`; nobody looking means no requests.
-  While a refresh runs, the previous copy (up to `@usable_ms` old) is used,
-  and a copy nobody has read for `@idle_ms` is dropped.
+  While a refresh runs, a copy up to `@stale_ms` old is used. An older one
+  waits a moment for the refresh and is used (up to `@usable_ms` old) only
+  when that doesn't come. A copy nobody has read for `@idle_ms` is dropped.
 
   Each fetch is indexed by trip (`Transitmaps.Realtime.GtfsRt.index/1`)
   into an ETS table under a new generation, which then replaces the old
@@ -29,6 +30,8 @@ defmodule Transitmaps.Realtime do
   @tasks __MODULE__.Tasks
 
   @fresh_ms :timer.seconds(30)
+  @stale_ms :timer.seconds(60)
+  @refresh_wait_ms :timer.seconds(3)
   @usable_ms :timer.minutes(5)
   @idle_ms :timer.minutes(10)
   @retry_ms :timer.seconds(30)
@@ -37,7 +40,9 @@ defmodule Transitmaps.Realtime do
 
   # Agencies whose live trip ids are the tail of the timetable's: the NYC
   # Subway's timetable says "AFA25GEN-1092-Weekday-00_000600_1..S03R" for
-  # the train its live feed calls "000600_1..S03R".
+  # the train its live feed calls "000600_1..S03R", or "000600_1..S03X008" when
+  # it runs another path than planned. Until its path is set it is
+  # "000600_1..S", which another trip can share; it keeps to the timetable then.
   @trip_id_tails ~w(mdb-516)
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -50,20 +55,6 @@ defmodule Transitmaps.Realtime do
     case Agencies.catalog_id(feed) do
       nil -> []
       catalog_id -> Catalog.realtime(catalog_id)
-    end
-  end
-
-  @doc """
-  The key `feed`'s live updates file a timetable trip under.
-  """
-  def trip_key(feed, trip_id) do
-    if Agencies.catalog_id(feed) in @trip_id_tails do
-      case String.split(trip_id, "_", parts: 2) do
-        [_prefix, tail] -> tail
-        [whole] -> whole
-      end
-    else
-      trip_id
     end
   end
 
@@ -107,9 +98,13 @@ defmodule Transitmaps.Realtime do
           entry
 
         [{_id, _gen, fetched_at, _fetched_unix, _used} = entry]
-        when now - fetched_at < @usable_ms ->
+        when now - fetched_at < @stale_ms ->
           GenServer.cast(__MODULE__, {:refresh, feed.id, urls})
           entry
+
+        [{_id, _gen, fetched_at, _fetched_unix, _used} = entry]
+        when now - fetched_at < @usable_ms ->
+          wait_for_refresh(feed.id, urls, entry)
 
         _missing_or_old ->
           wait_for_fetch(feed.id, urls)
@@ -149,24 +144,37 @@ defmodule Transitmaps.Realtime do
     end
   end
 
+  # The new copy if it comes within `@refresh_wait_ms`, else the old one.
+  # The fetch carries on either way.
+  defp wait_for_refresh(feed_id, urls, old) do
+    try do
+      GenServer.call(__MODULE__, {:fetch, feed_id, urls}, @refresh_wait_ms)
+    catch
+      :exit, {:timeout, _call} -> :error
+    end
+
+    case :ets.lookup(@feeds, feed_id) do
+      [entry] -> entry
+      [] -> old
+    end
+  end
+
   # Each trip's updates (one per day it runs, in a feed that files several),
   # read from the binary they were indexed as.
   defp pick(feed, trip_ids, lookup) do
-    trip_ids
-    |> Enum.uniq()
-    |> Enum.reduce(%{}, fn trip_id, acc ->
-      case lookup.(trip_key(feed, trip_id)) do
-        [] ->
-          acc
+    find =
+      if Agencies.catalog_id(feed) in @trip_id_tails,
+        do: &by_tail(&1, lookup),
+        else: lookup
 
-        found ->
-          Map.put(
-            acc,
-            trip_id,
-            Enum.map(found, fn {_start_date, update} -> GtfsRt.trip_update(update) end)
-          )
-      end
-    end)
+    for trip_id <- Enum.uniq(trip_ids), [_ | _] = found <- [find.(trip_id)], into: %{} do
+      {trip_id, Enum.map(found, fn {_start_date, update} -> GtfsRt.trip_update(update) end)}
+    end
+  end
+
+  defp by_tail(trip_id, lookup) do
+    tail = trip_id |> String.split("_", parts: 2) |> List.last()
+    with [] <- lookup.(tail), do: lookup.({:planned, tail})
   end
 
   # Every URL an agency publishes (the NYC Subway splits its lines across
@@ -194,7 +202,7 @@ defmodule Transitmaps.Realtime do
 
     case Req.get(url, options) do
       {:ok, %{status: 200, body: body}} when is_binary(body) ->
-        {:ok, GtfsRt.index(body)}
+        {:ok, body |> GtfsRt.index() |> Enum.flat_map(&also_as_planned/1)}
 
       other ->
         Logger.info(
@@ -207,6 +215,21 @@ defmodule Transitmaps.Realtime do
     error ->
       Logger.info("Live trip updates unreadable from #{redact(url)}: #{Exception.message(error)}")
       :error
+  end
+
+  # "000600_1..S03X008" is the timetable's "000600_1..S03R" on another path. It
+  # is filed under that apart, as another agency's ids can look alike and mean
+  # something else.
+  defp also_as_planned({trip_id, start_date, update} = entry) do
+    size = byte_size(trip_id) - 4
+
+    case trip_id do
+      <<start::binary-size(size), "X", _path::binary>> ->
+        [entry, {{:planned, start <> "R"}, start_date, update}]
+
+      _ ->
+        [entry]
+    end
   end
 
   # Some listed URLs carry a public token; logs don't need it.

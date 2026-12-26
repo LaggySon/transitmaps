@@ -7,6 +7,8 @@ defmodule Transitmaps.Gtfs.Stop do
     field :lat, :float
     field :lon, :float
     field :location_type, :integer
+    # The station's own time zone; nil for its feed's.
+    field :timezone, :string
     field :categories, {:array, :string}
     field :lines, {:array, :map}, default: []
     # The stops under a merged station marker that have departures to list.

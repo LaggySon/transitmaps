@@ -5,12 +5,12 @@ defmodule Transitmaps.Gtfs.TimetableTest do
 
   @moduletag :tmp_dir
 
-  # Monday 2 March 2026: the window starts on Saturday 28 February, so
-  # Monday is day 2, Tuesday day 3 and Wednesday day 4.
+  # Monday 2 March 2026: the window starts on Wednesday 25 February, so
+  # Monday is day 5, Tuesday day 6 and Wednesday day 7.
   @today ~D[2026-03-02]
-  @monday 2
-  @tuesday 3
-  @wednesday 4
+  @monday 5
+  @tuesday 6
+  @wednesday 7
 
   @routes [
     %{
@@ -94,13 +94,13 @@ defmodule Transitmaps.Gtfs.TimetableTest do
     end)
   end
 
-  test "reads the agency's time zone and counts the window from two days before today", %{
+  test "reads the agency's time zone and counts the window from five days before today", %{
     tmp_dir: dir
   } do
     timetable = read(dir)
 
     assert timetable.timezone == "Europe/London"
-    assert timetable.from == ~D[2026-02-28]
+    assert timetable.from == ~D[2026-02-25]
   end
 
   test "files platforms under their station, with each trip's days", %{tmp_dir: dir} do
@@ -137,6 +137,19 @@ defmodule Transitmaps.Gtfs.TimetableTest do
     assert departures(timetable, "ST3", @monday) == [
              {25 * 3600 + 10 * 60, "T2", "T1", "Alpha", "ST3", nil}
            ]
+  end
+
+  test "knows when a station's last departure leaves", %{tmp_dir: dir} do
+    latest =
+      Map.new(read(dir).stations, fn {id, packed} ->
+        {id, packed |> Timetable.unpack() |> Timetable.latest()}
+      end)
+
+    assert latest == %{
+             "STA" => 10 * 3600 + 2400,
+             "ST2" => 25 * 3600 + 20 * 60,
+             "ST3" => 25 * 3600 + 10 * 60
+           }
   end
 
   test "a day outside the window has no departures", %{tmp_dir: dir} do

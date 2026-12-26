@@ -625,6 +625,20 @@ defmodule Transitmaps.Gtfs.Timetable do
     end
   end
 
+  @doc """
+  The station ids trip `trip_id` calls at, in order, consecutive repeats
+  dropped, from a bucket already unpacked (`unpack/1`), for reading several
+  of its trips.
+  """
+  def trip_stations(%{trips: trips, stops: stops}, trip_id) do
+    {_line, _headsign, _days, packed} = Map.fetch!(trips, trip_id)
+
+    Enum.dedup(
+      for <<_seq::32, stop_key::16, _times_and_flags::88 <- packed>>,
+        do: elem(elem(stops, stop_key), 1)
+    )
+  end
+
   defp time_or_nil(@no_time), do: nil
   defp time_or_nil(seconds), do: seconds
 

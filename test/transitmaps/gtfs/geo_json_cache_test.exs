@@ -46,5 +46,38 @@ defmodule Transitmaps.Gtfs.GeoJsonCacheTest do
     refute_received {:rebuilding, _pid}
   end
 
+  test "an unkept answer is served once, and a rebuild leaves the last good one" do
+    key = {:routes, [make_ref()]}
+
+    assert decode(GeoJsonCache.fetch(key, fn -> {:unkept, %{version: 0}} end)) == %{
+             "version" => 0
+           }
+
+    refute GeoJsonCache.cached?(key)
+
+    test = self()
+    version = start_supervised!({Agent, fn -> 1 end})
+
+    builder = fn ->
+      send(test, {:built, self()})
+
+      case Agent.get(version, & &1) do
+        1 -> %{version: 1}
+        2 -> {:unkept, %{version: 2}}
+      end
+    end
+
+    first = GeoJsonCache.fetch(key, builder)
+    assert_received {:built, ^test}
+
+    Agent.update(version, fn _ -> 2 end)
+    :ok = GeoJsonCache.invalidate(&(&1 == key))
+    assert_receive {:built, rebuild}
+    ref = Process.monitor(rebuild)
+    assert_receive {:DOWN, ^ref, :process, ^rebuild, _reason}
+
+    assert GeoJsonCache.fetch(key, builder) == first
+  end
+
   defp decode({body, _gzipped, _etag}), do: Jason.decode!(body)
 end

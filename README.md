@@ -161,6 +161,12 @@ two agencies' timetables both list is shown once.
   account.
 - `/api/departures?stops=12,34&limit=10` serves a station marker's stops
   (the `ids` on its feature).
+- **A line's ends and stops**:
+  `/api/line?feed=12&category=metro&agency=…&name=…&color=%23EB6800` serves
+  each way a drawn line runs, with its stops in order, and all its stations
+  (`Transitmaps.LineStops`). There is no stored list of them: they are read
+  from the timetables when asked for, or for TfL from the stop orders it
+  publishes. Bus and coach lines have neither.
 - **A service's whole run**: clicking a departure shows every stop it
   calls at that day, with times, platforms and live times, and each stop
   opens its station on the map (`Transitmaps.Services`,
@@ -312,6 +318,8 @@ per station (see Departures).
   and retiring hand-curated copies
 - `TransitmapsWeb.GeoController` — `/api/routes.geojson`, `/api/stops.geojson`,
   one agency per request (`?feed=`)
+- `Transitmaps.LineStops` + `TransitmapsWeb.LineController` — `/api/line`,
+  where a line ends and which stations it calls at
 - `Transitmaps.Departures` + `TransitmapsWeb.DepartureController` — a
   station's next departures, its timetable with live times laid over it;
   `assets/js/station_departures.js` is the board in the station's popup

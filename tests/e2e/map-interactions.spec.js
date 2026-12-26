@@ -788,6 +788,127 @@ test("a line found after going back stays closed", async ({page}) => {
   await expect(panel(page)).toBeHidden()
 })
 
+// What a line's panel is about has to be on the map: switched off, it closes,
+// and the address no longer names it.
+test("a line closes when its mode is switched off", async ({page}) => {
+  await inMap(page, (hook, line) => void hook.showLine({...line, bounds: [[-0.5, 51.4], [0.1, 51.6]]}), RAIL_LINE)
+  await expect(panel(page).locator(".tm-detail-title")).toContainText("Rail Line")
+  const framed = await view(page)
+  await page.locator("#map-menu-button").click()
+  await page.locator("#layer-toggle-metro").click({force: true})
+  await expect(page).toHaveURL(/line=rail/)
+  await page.locator("#layer-toggle-rail").click({force: true})
+  await expect(page).not.toHaveURL(/line=/)
+  await page.keyboard.press("Escape")
+  await expect(page.locator("#map-menu")).toHaveCount(0)
+  await expect(panel(page)).toBeHidden()
+  await expectView(page, framed)
+
+  // A station that had picked it out stays open, and lets go of it.
+  await inMap(page, (hook) => void hook.showStation({lng: -0.1276, lat: 51.5072, name: "London Central"}))
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  await page.locator("#station-tab-lines").click()
+  await panel(page).locator("[data-focus-route]", {hasText: "Ferry Line"}).click()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "line")
+  await page.locator("#map-menu-button").click()
+  await page.locator("#layer-toggle-ferry").click({force: true})
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "")
+  await page.keyboard.press("Escape")
+  await expect(panel(page)).toBeVisible()
+  await expect(panel(page).locator("[data-focus-route][aria-pressed='true']")).toHaveCount(0)
+})
+
+// What a hidden agency had loaded is let go of. Shown again, it loads again
+// where the map is, without waiting for it to move.
+test("an agency shown again is back on the map", async ({page}) => {
+  const drawn = async () => Number(await page.locator("#transit-map").getAttribute("data-drawn-lines"))
+  const before = await drawn()
+  await page.locator("#map-menu-button").click()
+  const toggle = page.locator("[id^=agency-toggle-]").first()
+  await toggle.click({force: true})
+  await expect.poll(drawn).toBeLessThan(before)
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-map-idle", "true")
+  await toggle.click({force: true})
+  await expect.poll(drawn).toBe(before)
+})
+
+// A run frames its track, but not over a view the visitor chose while it was
+// still loading.
+test("a track that comes late leaves the view alone", async ({page}) => {
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  await page.route("**/api/service/path?*", async (route) => {
+    await held
+    await route.fallback()
+  })
+  await openCentralStation(page)
+  await panel(page).locator("[data-service]").first().click()
+  await expect(page.locator(".tm-service-destination")).toBeVisible()
+  await page.locator("#map-zoom-in").click()
+  const chosen = await view(page)
+  release()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "service")
+  await expectView(page, chosen)
+})
+
+// Close up, an interchange's marker can be a street away from the stop the
+// search knows.
+test("a searched station's ring is in view close up", async ({page}) => {
+  await setMapZoom(page, 19, [-0.1276, 51.5072])
+  await inMap(page, (hook) => void hook.showStation({lng: -0.1236, lat: 51.5072, name: "London Central"}))
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  const ring = await page.locator(".tm-selected").boundingBox()
+  const sheet = await panel(page).boundingBox()
+  expect(ring.x).toBeGreaterThan(sheet.x + sheet.width)
+  expect(ring.x + ring.width).toBeLessThan(1280)
+  expect((await view(page)).zoom).toBeCloseTo(19, 1)
+})
+
+// Dozens of lines under one finger, from an agency that doesn't say its name:
+// they scroll by themselves, and the chosen one's stops keep their room.
+test("lists a line's stops beside dozens of others", async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844})
+  await page.route("**/api/routes.geojson?*", async (route) => {
+    const category = new URL(route.request().url()).searchParams.get("cats")
+    const features = Array.from({length: category === "metro" ? 40 : 0}, (_, i) => ({
+      type: "Feature",
+      geometry: {type: "LineString", coordinates: [[-0.3019, 51.5154], [-0.1276, 51.5072], [0.0032, 51.5413]]},
+      properties: {name: `Branch ${i + 1}`, agency: null, color: "#00782A", category, long_name: null},
+    }))
+    await route.fulfill({json: {type: "FeatureCollection", features}})
+  })
+  await page.route("**/api/stops.geojson?*", (route) => route.fulfill({json: {type: "FeatureCollection", features: []}}))
+  await page.reload()
+  await page.locator("#transit-map[data-map-idle='true']").waitFor()
+  await setMapZoom(page, 12, [-0.1276, 51.5072])
+  const box = await page.locator("#transit-map canvas").boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+  const chips = panel(page).locator(".tm-detail-chips")
+  await expect(chips.locator(".ui-chip")).toHaveCount(40)
+  await expect(panel(page).locator(".tm-line-ends")).toBeInViewport()
+  await expect(panel(page).locator(".tm-stop-row").last()).toBeInViewport({ratio: 1})
+  expect(await chips.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  await chips.locator(".ui-chip").last().click()
+  await expect(panel(page).locator(".tm-detail-title")).toHaveText("Branch 1")
+  await expect(chips.locator(".ui-chip[aria-pressed='true']")).toBeInViewport()
+})
+
+// The page is left while a station is still looked for: nothing opens on what
+// is no longer there.
+test("a map that is gone opens nothing", async ({page}) => {
+  const opened = await inMap(page, async (hook) => {
+    const wanted = {lng: -0.1276, lat: 51.5072, name: "London Central"}
+    hook.showStation(wanted)
+    const looked = hook.findStation(wanted)
+    hook.destroyed()
+    await looked
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return Boolean(hook.departureBoard)
+  })
+  expect(opened).toBe(false)
+})
+
 test("closing a train returns to the view before it", async ({page}) => {
   await openCentralStation(page)
   const before = await view(page)

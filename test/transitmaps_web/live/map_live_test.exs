@@ -360,6 +360,18 @@ defmodule TransitmapsWeb.MapLiveTest do
 
       assert_reply(view, %{bounds: [[_, _], [_, _]]})
     end
+
+    test "a line that isn't drawn is nowhere to go to", %{conn: conn, feed: feed} do
+      for filters <- ["modes=metro", "hide=#{feed.id}"] do
+        {:ok, view, _html} = live(conn, "/?#{filters}")
+
+        view
+        |> element("#transit-map")
+        |> render_hook("line-bounds", %{"category" => "rail", "name" => "T1"})
+
+        assert_reply(view, %{bounds: nil})
+      end
+    end
   end
 
   describe "adding agencies" do

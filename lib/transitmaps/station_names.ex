@@ -167,9 +167,10 @@ defmodule Transitmaps.StationNames do
   defp subset?(part, whole), do: Enum.all?(part, &(&1 in whole))
 
   # What feeds add to a station's name that its signs leave out: TfL's East
-  # London Line code and city, Amtrak's own name, and the parts of
-  # NJ Transit's stations.
+  # London Line code and city, Amtrak's own name, the state of New York's
+  # Moynihan Train Hall, and the parts of NJ Transit's stations.
   @additions [
+    ~r/^Ny\s+(?=Moynihan)/u,
     ~r/\s+ELL$/u,
     ~r/\s+\(London\)$/u,
     ~r/\s+Amtrak(\s+Sta(tion)?)?$/u,
@@ -250,18 +251,20 @@ defmodule Transitmaps.StationNames do
     end
   end
 
+  # What stays in capitals in a name written all in capitals.
+  @abbreviations ~w(HBLR JFK MLK NJ NY TGV)
+
   # A name written all in capitals: one word or more too long to be an
   # abbreviation ("NEWARK", "GLEN ROCK").
   defp title_case_shouting(name) do
     if Regex.match?(~r/\p{Lu}{5}|\p{Lu}{4}\P{L}+\p{Lu}{2}|\p{Lu}{2}\P{L}+\p{Lu}{4}/u, name) and
          not Regex.match?(~r/\p{Ll}/u, name) do
-      name
-      |> String.downcase()
-      |> then(
-        &Regex.replace(~r/(^|[\s\-\/(.])(\p{L})/u, &1, fn _all, before, letter ->
-          before <> String.upcase(letter)
-        end)
-      )
+      # Not a new word after a number or an apostrophe: "22ND", "L'EST".
+      Regex.replace(~r/([\d'’]?)(\p{L}+)/u, name, fn
+        _all, "", word when word in @abbreviations -> word
+        _all, "", word -> String.capitalize(word)
+        _all, before, word -> before <> String.downcase(word)
+      end)
     else
       name
     end

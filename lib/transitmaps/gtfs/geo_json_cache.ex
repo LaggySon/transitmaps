@@ -72,6 +72,11 @@ defmodule Transitmaps.Gtfs.GeoJsonCache do
   calling process, so database ownership behaves as if the controller
   queried directly (which also keeps sandboxed tests working). A stale
   entry is returned as-is and rebuilt in the background.
+
+  A builder whose answer shouldn't be kept returns `{:unkept, term}`: it is
+  served once, and a rebuild leaves the previous answer in place. One that
+  finds there is nothing at `key` any more returns `:gone`, which `fetch`
+  returns too, and the answer kept under `key` is dropped.
   """
   def fetch(key, builder) do
     if enabled?() do
@@ -88,13 +93,24 @@ defmodule Transitmaps.Gtfs.GeoJsonCache do
               entry
 
             nil ->
-              entry = build_and_keep(key, builder)
-              GenServer.call(__MODULE__, {:put, key, entry, builder, 0})
-              entry
+              case build_and_keep(key, builder) do
+                {:kept, entry} ->
+                  GenServer.call(__MODULE__, {:put, key, entry, builder, 0})
+                  entry
+
+                {:unkept, entry} ->
+                  entry
+
+                :gone ->
+                  :gone
+              end
           end
       end
     else
-      build(builder)
+      case build(builder) do
+        {_kept_or_not, entry} -> entry
+        :gone -> :gone
+      end
     end
   end
 
@@ -196,7 +212,15 @@ defmodule Transitmaps.Gtfs.GeoJsonCache do
   end
 
   defp build(builder) do
-    body = builder.() |> Jason.encode_to_iodata!() |> IO.iodata_to_binary()
+    case builder.() do
+      :gone -> :gone
+      {:unkept, term} -> {:unkept, encode(term)}
+      term -> {:kept, encode(term)}
+    end
+  end
+
+  defp encode(term) do
+    body = term |> Jason.encode_to_iodata!() |> IO.iodata_to_binary()
     etag = Base.encode16(:erlang.md5(body), case: :lower)
     {body, :zlib.gzip(body), ~s("#{etag}")}
   end
@@ -205,13 +229,15 @@ defmodule Transitmaps.Gtfs.GeoJsonCache do
   # its own, so no one waits for it (in tests it runs in place, so it
   # finishes inside the test's database sandbox).
   defp build_and_keep(key, builder) do
-    entry = build(builder)
+    built = build(builder)
 
-    if Application.get_env(:transitmaps, :geojson_store_async, true),
-      do: Task.start(fn -> GeoJsonStore.put(key, entry) end),
-      else: GeoJsonStore.put(key, entry)
+    with {:kept, entry} <- built do
+      if Application.get_env(:transitmaps, :geojson_store_async, true),
+        do: Task.start(fn -> GeoJsonStore.put(key, entry) end),
+        else: GeoJsonStore.put(key, entry)
+    end
 
-    entry
+    built
   end
 
   @impl true
@@ -226,6 +252,11 @@ defmodule Transitmaps.Gtfs.GeoJsonCache do
   # the database from before.
   def handle_call({:put, key, entry, builder, age_ms}, _from, state) do
     :ets.insert(@table, {key, entry, System.monotonic_time(:millisecond) - age_ms, builder})
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:drop, key}, _from, state) do
+    :ets.delete(@table, key)
     {:reply, :ok, state}
   end
 
@@ -269,10 +300,7 @@ defmodule Transitmaps.Gtfs.GeoJsonCache do
     case :ets.lookup(@table, key) do
       [{^key, _entry, _built_at, builder}] ->
         {_pid, monitor} =
-          spawn_monitor(fn ->
-            entry = build_and_keep(key, builder)
-            GenServer.call(__MODULE__, {:put, key, entry, builder, 0}, :infinity)
-          end)
+          spawn_monitor(fn -> rebuild(key, builder) end)
 
         %{state | queue: queue, rebuilding: {key, monitor}}
 
@@ -282,4 +310,18 @@ defmodule Transitmaps.Gtfs.GeoJsonCache do
   end
 
   defp rebuild_next(state), do: state
+
+  defp rebuild(key, builder) do
+    case build_and_keep(key, builder) do
+      {:kept, entry} ->
+        GenServer.call(__MODULE__, {:put, key, entry, builder, 0}, :infinity)
+
+      {:unkept, _entry} ->
+        :ok
+
+      :gone ->
+        GeoJsonStore.delete(key)
+        GenServer.call(__MODULE__, {:drop, key}, :infinity)
+    end
+  end
 end

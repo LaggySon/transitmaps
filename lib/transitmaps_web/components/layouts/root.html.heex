@@ -17,7 +17,10 @@
       type="font/woff2"
       crossorigin
     />
-    <.live_title default="Transit Maps" suffix=" · Explore public transport">
+    <.live_title
+      default="Transit Maps"
+      suffix={assigns[:title_suffix] || " · Explore public transport"}
+    >
       {assigns[:page_title]}
     </.live_title>
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />

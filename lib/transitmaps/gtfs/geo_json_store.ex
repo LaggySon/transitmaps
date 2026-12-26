@@ -70,6 +70,12 @@ defmodule Transitmaps.Gtfs.GeoJsonStore do
       :error
   end
 
+  @doc "Deletes the response stored for cache key `key`."
+  def delete(key) do
+    Repo.delete_all(from r in GeoJsonResponse, where: r.key == ^hash(key))
+    :ok
+  end
+
   @doc "Deletes responses no one has asked to be built again for a while."
   def prune do
     cutoff = DateTime.add(DateTime.utc_now(:second), -@keep_days, :day)

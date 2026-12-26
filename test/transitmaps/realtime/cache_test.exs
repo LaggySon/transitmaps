@@ -42,6 +42,17 @@ defmodule Transitmaps.Realtime.CacheTest do
     true = :ets.update_element(Transitmaps.Realtime.Feeds, feed.id, {3, at})
   end
 
+  # Waits for the fetches that run in the background. One left running would
+  # ask for its stub in the next test, before that has one.
+  defp await_fetches do
+    _ = :sys.get_state(Realtime)
+
+    for pid <- Task.Supervisor.children(Realtime.tasks()) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+    end
+  end
+
   test "a copy under a minute old is used as it is", %{feed: feed} do
     stub_delay(100)
     first = updates(feed)
@@ -49,6 +60,7 @@ defmodule Transitmaps.Realtime.CacheTest do
     age!(feed, 45)
 
     assert updates(feed) == first
+    await_fetches()
   end
 
   test "an older copy waits for the refresh", %{feed: feed} do

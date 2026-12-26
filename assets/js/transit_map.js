@@ -9,6 +9,8 @@ import {
   placeSubtitle,
   renderPlacePin,
 } from "./map_places"
+import {addressSearch, queryString, readAddress} from "./address"
+import {LinePanel} from "./line_panel"
 import {DARK_LINE, fadedLineColor, lineNameColor, readPalette, watchColorScheme, withAlpha} from "./map_palette"
 import {NearbyPhotos, nearbyPhotosHtml} from "./nearby_photos"
 import {DepartureBoard} from "./station_departures"
@@ -32,6 +34,20 @@ const DEFAULT_VIEW = {center: [-2.0, 53.8], zoom: 5.5}
 // the map (CREDITS_FOLD_EVENTS), whichever comes first.
 const CREDITS_FOLD_DELAY = 5000
 const CREDITS_FOLD_EVENTS = ["pointerdown", "wheel", "keydown", "touchstart"]
+
+// The title while nothing is open, as the page's head writes it.
+const DEFAULT_TITLE = "Transit Maps · Explore public transport"
+// The modes a station is looked for in when it is opened by name (findStation).
+const STATION_MODES = ["metro", "tram", "rail", "intercity"]
+// Half the side of the box a station is looked for in, in km.
+const FIND_STATION_KM = 0.6
+// The tallest the panel gets on a computer, and its share of a phone's map.
+const PANEL_MAX_PX = 36 * 16
+const PANEL_SHARE = 0.55
+// Something opened by a click is moved this far clear of the panel.
+const CLEAR_PX = 40
+// A place names the nearest station this close.
+const NEAREST_STATION_KM = 1.5
 
 // Agencies are loaded for a view padded by this fraction on every side, so
 // lines are already there when a pan brings them on screen.
@@ -373,6 +389,13 @@ const TransitMap = {
     this.places = new Set(this.parseData("places", []))
     this.placeCatalog = this.parseData("placeCatalog", [])
     this.palette = readPalette()
+    // What the panel shows, for the address and the title.
+    this.current = null
+    // Whether the map was opened on a view of its own.
+    this.loadedWithHash = location.hash.includes("map=")
+    // How often the visitor has chosen a view (see forgetView).
+    this.viewChoices = 0
+    this.filterQuery = this.filtersIn(location.search)
 
     try {
       this.map = new maplibregl.Map({
@@ -444,6 +467,7 @@ const TransitMap = {
 
     this.handleEvent("categories-changed", ({enabled}) => {
       this.enabled = new Set(enabled)
+      this.dropHiddenLine()
       if (this.styleReady) this.syncLayers()
     })
     this.handleEvent("details-changed", ({enabled}) => {
@@ -463,7 +487,9 @@ const TransitMap = {
     })
     this.handleEvent("agencies-hidden", ({hidden}) => {
       this.hidden = new Set(hidden)
-      this.render()
+      this.dropHiddenLine()
+      // Not only drawn again: what an agency had loaded goes when it is hidden.
+      if (this.styleReady) this.syncLayers()
     })
     // What the map shows, kept in the query string so a refresh or a shared
     // link keeps it. Replaced rather than pushed: a toggle is not a page to go
@@ -472,36 +498,63 @@ const TransitMap = {
       const params = new URLSearchParams(location.search)
       URL_STATE_KEYS.forEach((key) => params.delete(key))
       new URLSearchParams(query).forEach((value, key) => params.set(key, value))
-      const search = params.toString().replaceAll("%2C", ",")
-      history.replaceState(history.state, "", `${location.pathname}${search ? `?${search}` : ""}${location.hash}`)
+      history.replaceState(history.state, "", `${location.pathname}${queryString(params)}${location.hash}`)
+      this.filterQuery = this.filtersIn(location.search)
     })
-    // A station picked in the search: jump to it, and open its details once
-    // its stops are drawn (see openPendingStation).
+    // A station picked in the search: its details, and the map on it.
     this.handleEvent("show-station", (station) => this.showStation(station))
-    // A line picked in the search, likewise (see openPendingLine).
+    // A line picked in the search: the map on it, and its details once it is
+    // drawn (see openPendingLine).
     this.handleEvent("show-line", (line) => this.showLine(line))
+    // A city or an agency's area: what was open elsewhere is closed.
     this.handleEvent("fly-to", ({bounds}) => {
+      this.closePanel()
+      this.writeAddress("push")
+      this.forgetView()
       this.map.fitBounds(bounds, {padding: this.mapPadding(), duration: 0})
     })
 
-    this.zoomInHandler = () => this.map.jumpTo({zoom: this.map.getZoom() + 1})
-    this.zoomOutHandler = () => this.map.jumpTo({zoom: this.map.getZoom() - 1})
+    // A view the visitor chose is not taken from them again.
+    this.map.on("movestart", (event) => event.originalEvent && this.forgetView())
+
+    this.zoomInHandler = () => {
+      this.forgetView()
+      this.map.jumpTo({zoom: this.map.getZoom() + 1})
+    }
+    this.zoomOutHandler = () => {
+      this.forgetView()
+      this.map.jumpTo({zoom: this.map.getZoom() - 1})
+    }
     this.locateHandler = () => this.locateUser()
     this.setZoomHandler = (event) => {
       const zoom = Number(event.detail?.zoom)
       const center = event.detail?.center
+      this.forgetView()
       if (Number.isFinite(zoom)) this.map.jumpTo({zoom, ...(Array.isArray(center) ? {center} : {})})
     }
 
-    // Escape lets a focused line go (the menu has its own Escape), unless the
-    // search box already dealt with it.
+    // Escape closes one thing at a time: a dialog, the results or the filters
+    // (each with its own Escape), then the panel, and from a train's run first
+    // back to the board.
     this.escapeHandler = (event) => {
       if (event.key !== "Escape" || event.defaultPrevented) return
-      if (!(this.focus || this.popupOnClose || this.popupElement())) return
-      this.closePopup()
-      this.clearFocus()
+      if (document.querySelector("#add-dialog, #search-results, #map-menu")) return
+      if (this.departureBoard?.serviceView) this.departureBoard.closeService(this.current.train)
+      else if (this.current || this.focus) this.dismiss()
     }
     window.addEventListener("keydown", this.escapeHandler)
+    // A link to a part of the page, or a #hash typed in, brings no state: it
+    // says nothing about what is open.
+    this.popstateHandler = (event) => event.state && this.restoreAddress({popped: true})
+    window.addEventListener("popstate", this.popstateHandler)
+
+    // History entries from before a reload name a LiveView that is gone.
+    // This one's name goes on the entry the page was loaded on, so what is
+    // pushed from here can be gone back to without the page being rebuilt.
+    const view = this.el.closest("[data-phx-main]")?.id
+    if (view && history.state?.id && history.state.id !== view) {
+      history.replaceState({...history.state, id: view}, "")
+    }
 
     this.el.addEventListener("map:zoom-in", this.zoomInHandler)
     this.el.addEventListener("map:zoom-out", this.zoomOutHandler)
@@ -515,7 +568,7 @@ const TransitMap = {
 
     this.map.on("click", (event) => this.handleMapClick(event))
     this.bindPointer([FOCUS_STOPS_ID, FOCUS_STOP_LABELS_ID])
-    this.el.querySelector("[data-map-detail-close]")?.addEventListener("click", () => this.closePopup())
+    this.el.querySelector("[data-map-detail-close]")?.addEventListener("click", () => this.dismiss())
 
     this.el.querySelector("[data-map-notice-dismiss]")?.addEventListener("click", () => this.hideMapNotice())
     this.el.querySelector("[data-map-notice-retry]")?.addEventListener("click", () => {
@@ -523,6 +576,14 @@ const TransitMap = {
       this.hideMapNotice()
       if (retry) retry()
     })
+
+    this.restoreAddress()
+  },
+
+  // The server starts again from the address the page was loaded with.
+  reconnected() {
+    this.pushEvent("restore-filters", {query: location.search})
+    this.setTitle(this.current?.title)
   },
 
   parseData(key, fallback) {
@@ -698,22 +759,96 @@ const TransitMap = {
     if (readout) readout.textContent = `z${zoom.toFixed(1)}`
   },
 
-  // Room for what sits over the map: the search box at the top-left (and the
-  // results or the filters, when one is open beside a wide map), the controls
-  // on the right.
-  mapPadding() {
+  // What the panel, an open menu, the search row and the controls leave free
+  // of the map. With `opening`, the panel counts as open at its full size.
+  mapPadding({opening = false} = {}) {
+    const frame = this.el.getBoundingClientRect()
+    const panel = this.panelElement()
+    const menu = document.querySelector("#search-results, #map-menu")?.getBoundingClientRect()
+    let padding
+
     if (this.narrow()) {
-      const panel = this.el.querySelector("[data-map-detail]:not([hidden])")
-      return {top: 56, right: 24, bottom: panel ? panel.offsetHeight + 24 : 72, left: 24}
+      const row = document.querySelector(".tm-side-bar")?.getBoundingClientRect()
+      const above = menu || row
+      const covered = opening ? frame.height * PANEL_SHARE : panel?.offsetHeight || 0
+      const top = above ? above.bottom - frame.top + 16 : 56
+      padding = {top, right: 24, bottom: covered ? covered + 24 : 72, left: 24}
+    } else {
+      const column = menu || ((opening || panel) && document.querySelector("#map-menu-root")?.getBoundingClientRect())
+      // Room for half a name beside the panel, under a stop at its edge.
+      const left = column ? Math.round(column.right - frame.left) + 56 : 32
+      padding = {top: 56, right: 64, bottom: 32, left}
     }
 
-    const open = document.querySelector("#search-results, #map-menu")
-    const left = open ? Math.round(open.getBoundingClientRect().right) + 24 : 32
-    return {top: 56, right: 64, bottom: 32, left}
+    // Some of the map is always left to fit into.
+    padding.top = Math.max(0, Math.min(padding.top, frame.height - padding.bottom - 80))
+    padding.left = Math.max(0, Math.min(padding.left, frame.width - padding.right - 80))
+    return padding
+  },
+
+  // Where the free part's middle is from the map's, in pixels.
+  freeOffset(options) {
+    const {top, right, bottom, left} = this.mapPadding(options)
+    return [(left - right) / 2, (top - bottom) / 2]
+  },
+
+  // Jumps to a point, in the middle of what the panel leaves free.
+  centerOn(center, zoom) {
+    this.map.easeTo({center, zoom, offset: this.freeOffset({opening: true}), duration: 0})
+  },
+
+  // Where the panel covers a point of the map, the map moves by just enough to
+  // bring it clear.
+  revealPoint(lngLat) {
+    const panel = this.panelElement()
+    if (!panel) return
+
+    const frame = this.el.getBoundingClientRect()
+    const box = panel.getBoundingClientRect()
+    const {x, y} = this.map.project(lngLat)
+
+    if (this.narrow()) {
+      const top = box.top - frame.top
+      if (y > top) this.map.panBy([0, y - (top - CLEAR_PX)], {duration: 0})
+    } else {
+      // A short panel may grow as photos arrive, to the most it can be.
+      const right = box.right - frame.left
+      const top = box.top - frame.top
+      const bottom = Math.min(top + PANEL_MAX_PX, frame.height - 8)
+      if (x < right && y > top && y < bottom) this.map.panBy([x - (right + CLEAR_PX), 0], {duration: 0})
+    }
+  },
+
+  // The view before a line or a run framed the map, to go back to once it is
+  // closed.
+  keepView() {
+    this.keptView ||= {center: this.map.getCenter(), zoom: this.map.getZoom()}
+  },
+
+  restoreView() {
+    const view = this.keptView
+    this.keptView = null
+    if (view) this.map.jumpTo(view)
+  },
+
+  // The visitor has chosen a view: it is not left for the one before, nor for
+  // something that was still loading.
+  forgetView() {
+    this.keptView = null
+    this.viewChoices++
   },
 
   destroyed() {
+    // What is still loading has nothing left to open or to draw on.
+    this.panelRequest = (this.panelRequest || 0) + 1
+    this.serviceRequest = (this.serviceRequest || 0) + 1
+    this.dataLoadBatch++
+    this.styleReady = false
+    clearTimeout(this.loadingTimer)
+    clearTimeout(this.renderTimer)
+    this.linePanel?.stop()
     window.removeEventListener("keydown", this.escapeHandler)
+    window.removeEventListener("popstate", this.popstateHandler)
     this.el.removeEventListener("map:zoom-in", this.zoomInHandler)
     this.el.removeEventListener("map:zoom-out", this.zoomOutHandler)
     this.el.removeEventListener("map:locate", this.locateHandler)
@@ -826,7 +961,7 @@ const TransitMap = {
     this.placePins()
     // Pins go under the basemap's names, and so under the lines too.
     this.map.addLayer(placeLayer(this.palette), this.basemapLabelsId)
-    this.bindPlacePopup()
+    this.bindPlacePointer()
     this.syncPlaces()
   },
 
@@ -862,7 +997,7 @@ const TransitMap = {
     this.setVisibility(PLACES_LAYER_ID, groups.length > 0 ? "visible" : "none")
   },
 
-  bindPlacePopup() {
+  bindPlacePointer() {
     const setPointer = (on) => () => (this.map.getCanvas().style.cursor = on ? "pointer" : "")
     this.map.on("mouseenter", PLACES_LAYER_ID, setPointer(true))
     this.map.on("mouseleave", PLACES_LAYER_ID, setPointer(false))
@@ -915,30 +1050,50 @@ const TransitMap = {
     const picked = hit?.layer.id === FOCUS_STOP_LABELS_ID ? this.focusedLineStation(hit) : hit
     if (picked) {
       const [lng, lat] = picked.geometry.coordinates
-      this.openStationPopup({lng, lat}, picked.properties)
+      this.openStationPanel({lng, lat}, picked.properties)
+      this.revealPoint({lng, lat})
       return
     }
 
     const line = this.map.queryRenderedFeatures(box, {layers: shown(MODE_ORDER.map((cat) => layerIds(cat).line))})[0]
     if (line) {
       const cat = MODE_ORDER.find((mode) => layerIds(mode).line === line.layer.id)
-      this.openLinePopup(event.lngLat, line.properties, cat)
+      this.openLinePanel(event.lngLat, line.properties, cat, {candidates: this.linesAt(box)})
       return
     }
 
     const place = nearest(this.map.queryRenderedFeatures(box, {layers: shown([PLACES_LAYER_ID])}))
     if (place) {
       const [lng, lat] = place.geometry.coordinates
-      this.openPlacePopup({lng, lat}, place.properties)
+      this.openPlacePanel({lng, lat}, place.properties)
+      this.revealPoint({lng, lat})
       return
     }
 
-    this.closePopup()
+    this.dismiss()
+  },
+
+  // The lines drawn within reach of a click, each once: where several share
+  // track, any of them can be chosen.
+  linesAt(box) {
+    const found = new Map()
+
+    MODE_ORDER.forEach((category) => {
+      const id = layerIds(category).line
+      if (!this.map.getLayer(id)) return
+
+      this.map.queryRenderedFeatures(box, {layers: [id]}).forEach(({properties}) => {
+        const key = [category, properties.agency, properties.name, properties.color].join("|")
+        if (!found.has(key)) found.set(key, {category, properties})
+      })
+    })
+
+    return [...found.values()]
   },
 
   // A stop picked on the map opens in the run, on whichever tab is showing.
   selectRunStop({station, name}) {
-    const tab = this.popupElement()?.querySelector("#station-tab-departures")
+    const tab = this.panelElement()?.querySelector("#station-tab-departures")
     if (tab?.getAttribute("aria-selected") === "false") tab.click()
     this.departureBoard.selectStop({station, name})
   },
@@ -949,54 +1104,123 @@ const TransitMap = {
     return (this.stationFeatures || []).find((station) => station.properties.slot === label.properties.slot)
   },
 
-  openLinePopup(lngLat, props, cat) {
+  // A line's details: what it is, the other lines at the same spot, and where
+  // it goes. The line is picked out on the map for as long as they are open,
+  // and framed unless `fit` says to leave a view it already passes through.
+  openLinePanel(lngLat, props, category, {candidates = [], history = "push", fit = "always", focus = true} = {}) {
     const title = props.name || "Transit route"
     const meta = [
-      MODE_LABEL[cat] || titleCase(cat),
+      MODE_LABEL[category] || titleCase(category),
       props.agency !== title && props.agency,
       props.long_name !== title && props.long_name,
     ]
       .filter(Boolean)
       .map((part) => this.escapeHtml(part))
       .join(`<span class="ui-sep">·</span>`)
-    this.openPopup(
-      lngLat,
-      `<div class="tm-popup"><div class="tm-popup-header">` +
-        `<div class="tm-popup-title">${this.escapeHtml(title)}</div>` +
-        `<div class="tm-popup-meta">${this.swatchHtml(props.color)}<span>${meta}</span></div>` +
-        `</div></div>`,
-      // Closing the line's details (or clicking away) lets the line go.
-      () => this.clearFocus()
+
+    const open = (other) =>
+      other.category === category && ["agency", "name", "color"].every((key) => other.properties[key] === props[key])
+    const chips =
+      candidates.length > 1
+        ? `<div class="tm-detail-chips" role="group" aria-label="Lines here">${candidates
+            .map(
+              (other, index) =>
+                `<button type="button" class="ui-chip" aria-pressed="${open(other)}" data-line-chip="${index}">` +
+                this.swatchHtml(other.properties.color) +
+                `<span class="ui-truncate">${this.escapeHtml(other.properties.name || "Transit route")}</span></button>`
+            )
+            .join("")}</div>`
+        : ""
+
+    const element = this.showPanel(
+      `<div class="tm-detail-header">` +
+        this.titleHtml(title, this.swatchHtml(props.color)) +
+        `<div class="tm-detail-meta"><span>${meta}</span></div>${chips}</div>` +
+        `<div class="tm-detail-scroll"><div class="tm-detail-body" data-line-stops></div></div>`,
+      {focus}
     )
-    this.focusLine({...props, category: cat})
+
+    const line = {category, agency: props.agency ?? "", name: props.name ?? "", color: props.color ?? ""}
+    this.current = {kind: "line", line, title}
+    this.setTitle(title)
+    if (history) this.writeAddress(history)
+    this.focusLine({...props, category}, fit)
+
+    element.querySelectorAll("[data-line-chip]").forEach((chip) =>
+      chip.addEventListener("click", (event) => {
+        event.stopPropagation()
+        const {category: cat, properties} = candidates[Number(chip.dataset.lineChip)]
+        this.openLinePanel(lngLat, properties, cat, {candidates})
+        this.panelElement().querySelector("[data-line-chip][aria-pressed='true']")?.focus()
+      })
+    )
+
+    this.linePanel = new LinePanel(element.querySelector("[data-line-stops]"), {
+      feed: props.feed,
+      line,
+      near: lngLat,
+      onStation: (station) => this.showStation(station),
+    })
+    this.linePanel.start()
   },
 
-  openPlacePopup(lngLat, props) {
+  openPlacePanel(lngLat, props) {
     const group = this.placeCatalog.find(({id}) => id === groupForClass(props.class))
     const meta = [placeSubtitle(props), group?.label].filter(Boolean).join(" · ")
+    const near = this.nearestStation(lngLat)
+    const distance = near && this.distanceText(near.km)
+    const nearest = near
+      ? `<div class="tm-nearest"><span class="ui-label">Nearest station</span>` +
+        `<button type="button" class="tm-stop-row" data-nearest-station>` +
+        `<span class="ui-truncate">${this.escapeHtml(near.feature.properties.name)}</span>` +
+        `<span class="tm-stop-distance ui-mono">${distance}</span></button></div>`
+      : ""
 
-    this.openPopup(
-      lngLat,
-      `<div class="tm-popup"><div class="tm-popup-header">` +
-        `<div class="tm-popup-title">${this.escapeHtml(props.name)}</div>` +
-        `<div class="tm-popup-meta"><span>${this.escapeHtml(meta)}</span></div>` +
-        `</div>${nearbyPhotosHtml(lngLat, this.photoSearchQuery(props.name, lngLat))}</div>`
+    const element = this.showPanel(
+      `<div class="tm-detail-header">` +
+        this.titleHtml(props.name) +
+        `<div class="tm-detail-meta"><span>${this.escapeHtml(meta)}</span></div></div>` +
+        `<div class="tm-detail-scroll">${nearest}${nearbyPhotosHtml(lngLat, this.photoSearchQuery(props.name, lngLat))}</div>`,
+      {marker: lngLat}
     )
+    this.current = {kind: "place", title: props.name}
+    this.setTitle(props.name)
+    this.writeAddress("push")
+
+    element.querySelector("[data-nearest-station]")?.addEventListener("click", (event) => {
+      event.stopPropagation()
+      const [lng, lat] = near.feature.geometry.coordinates
+      this.openStationPanel({lng, lat}, near.feature.properties)
+      this.revealPoint({lng, lat})
+    })
     this.showNearbyPhotos(lngLat, {radius: 120})
   },
 
-  // Starts the popup's nearby photos loading; with `lazy`, they wait until
+  // The closest of the loaded stations to a point, in a straight line.
+  nearestStation({lng, lat}) {
+    const [kx, ky] = kmScale(lat)
+
+    return (this.stationFeatures || [])
+      .filter((feature) => feature.properties.station)
+      .map((feature) => {
+        const [x, y] = feature.geometry.coordinates
+        return {feature, km: Math.hypot((x - lng) * kx, (y - lat) * ky)}
+      })
+      .filter(({km}) => km <= NEAREST_STATION_KM)
+      .sort((a, b) => a.km - b.km)[0]
+  },
+
+  distanceText(km) {
+    const metres = Math.round(km * 100) * 10
+    return metres < 1000 ? `${metres} m` : `${(metres / 1000).toFixed(1)} km`
+  },
+
+  // Starts the panel's nearby photos loading; with `lazy`, they wait until
   // their tab is opened.
   showNearbyPhotos(lngLat, {radius, lazy = false}) {
-    const el = this.popupElement()?.querySelector("[data-photos]")
+    const el = this.panelElement()?.querySelector("[data-photos]")
     if (!el) return
-    // Photos make the popup taller after it opened; placed again, it can
-    // flip below its point rather than run off the top of the map. A popup
-    // dragged aside stays where it was put.
-    const replace = () => {
-      if (this.popup && !this.popupPin) this.popup.setLngLat(this.popup.getLngLat())
-    }
-    this.nearbyPhotos = new NearbyPhotos(el, lngLat, {radius, onRender: replace})
+    this.nearbyPhotos = new NearbyPhotos(el, lngLat, {radius})
     if (!lazy) this.nearbyPhotos.start()
   },
 
@@ -1118,51 +1342,43 @@ const TransitMap = {
         this.hideMapNotice()
       }
       if (this.map.loaded()) this.announceIdle()
-      this.openPendingStation(true)
       this.openPendingLine(true)
     })
   },
 
-  // Opens the searched-for station's details once it is drawn: the station
-  // of that name near where the search placed it, with whatever has loaded of
-  // it (updateOpenStation adds the rest). Another nearby station only stands
-  // in once nothing more is loading. If the view has finished loading without
-  // either (its agency or mode is switched off), the details say only its name.
-  openPendingStation(settled = false) {
-    const pending = this.pendingStation
-    if (!pending || this.map.isMoving() || this.map.getZoom() < STOPS_MIN_ZOOM) return
-
-    const found = pickStation(this.stationFeatures || [], pending)
-
-    if (found && (found.named || !this.dataLoading)) {
-      this.pendingStation = null
-      const [lng, lat] = found.feature.geometry.coordinates
-      this.openStationPopup({lng, lat}, found.feature.properties)
-    } else if (settled && !this.dataLoading) {
-      this.pendingStation = null
-      this.openPopup(
-        {lng: pending.lng, lat: pending.lat},
-        `<div class="tm-popup"><div class="tm-popup-header">` +
-          `<div class="tm-popup-title">${this.escapeHtml(pending.title || pending.name)}</div></div>` +
-          `<p class="tm-popup-empty">No lines to show here. Its agency or mode may be switched off in Filters.</p></div>`
-      )
-    }
-  },
-
-  // Opens the searched-for line's details once its track has loaded, at its
-  // point nearest the middle of the view. If the view has finished loading
-  // without it (its agency or mode is switched off), it is forgotten.
+  // Opens the line picked in the search or named by the address once its
+  // track has loaded, at its point nearest the middle of the view. If the view
+  // has finished loading without it (its agency or mode is switched off, or it
+  // is elsewhere), it is forgotten.
   openPendingLine(settled = false) {
     const pending = this.pendingLine
     if (!pending || this.map.isMoving() || this.dataLoading) return
 
-    const {category, agency, name, color} = pending
-    const features = [{agency, name, color}, {agency, name}]
-      .map((fields) => this.featuresMatching({category, fields}))
-      .find((matching) => matching.length > 0)
+    const {category, agency, name, color, options, fromAddress, choices} = pending
+    const same = (properties, key, value) => (properties[key] ?? "") === (value ?? "")
+    const all = this.activeFeeds()
+      .flatMap((id) => this.lines(id, category))
+      .filter(({properties}) => same(properties, "name", name) && same(properties, "agency", agency))
+    const coloured = all.filter(({properties}) => same(properties, "color", color))
+    const features = coloured.length > 0 ? coloured : all
 
-    if (!features) {
-      if (settled) this.pendingLine = null
+    if (features.length === 0) {
+      if (!settled) return
+      this.pendingLine = null
+      // A line named by the address may be somewhere else altogether: the
+      // server knows where, and the map goes there as for a search.
+      if (fromAddress) {
+        const request = this.panelRequest
+        this.pushEvent("line-bounds", {category, agency, name, color}, ({bounds}) => {
+          // Gone back, or something else opened, while it was looked for.
+          if (request !== this.panelRequest) return
+          if (bounds && choices === this.viewChoices) this.showLine({category, agency, name, color, bounds})
+          else this.writeAddress("replace")
+        })
+      } else {
+        this.current = null
+        this.writeAddress("replace")
+      }
       return
     }
 
@@ -1180,12 +1396,15 @@ const TransitMap = {
       })
     })
 
-    if (nearest) this.openLinePopup(nearest.lngLat, nearest.properties, category)
+    // A view chosen while the line was loading is left alone.
+    const fit = choices === this.viewChoices ? options.fit : "never"
+    if (nearest) this.openLinePanel(nearest.lngLat, nearest.properties, category, {...options, fit})
   },
 
   // A station can be opened while some of its agencies are still loading.
   // Once its marker stands for more of them, so do its details, unless the
-  // visitor has moved them, picked a line or opened a departure meanwhile.
+  // visitor has picked a line or opened a departure meanwhile. Only what
+  // changed is drawn again, so the focus and the scroll stay where they are.
   updateOpenStation() {
     const open = this.openStation
     const found = open && pickStation(this.stationFeatures || [], open)
@@ -1196,17 +1415,39 @@ const TransitMap = {
     if (ids.length <= open.ids.length && listOf(props.lines).length <= open.lines) return
 
     if (this.departureBoard) this.departureBoard.ids = ids
-    if (this.popupPin || this.focus || this.departureBoard?.serviceView) return
+    if (this.focus || this.departureBoard?.serviceView) return
 
-    const element = this.popupElement()
-    const tab = element.querySelector("[role='tab'][aria-selected='true']")?.id
-    const focused = element.contains(document.activeElement)
     const [lng, lat] = found.feature.geometry.coordinates
-    this.openStationPopup({lng, lat}, props)
+    const element = this.panelElement()
+    this.openStation = {...open, names: listOf(props.names), ids, lines: listOf(props.lines).length}
 
-    const sameTab = tab && this.popupElement().querySelector(`#${tab}`)
-    if (sameTab?.getAttribute("aria-selected") === "false") sameTab.click()
-    if (focused) sameTab?.focus()
+    // Departures arriving for a station that had none bring the tabs with them.
+    if (ids.length > 0 && !this.departureBoard) {
+      this.openStationPanel({lng, lat}, props, {history: "replace", focus: false})
+      return
+    }
+
+    const fresh = document.createElement("div")
+    fresh.innerHTML = this.stationPanelHtml(props, ids.length > 0, {lng, lat})
+    const focused = document.activeElement?.getAttribute?.("data-focus-route")
+    const parts = [".tm-detail-title", ".tm-detail-meta", "#station-tab-lines", "[data-station-lines]"]
+
+    parts.forEach((selector) => {
+      const [before, after] = [element.querySelector(selector), fresh.querySelector(selector)]
+      if (before && after) before.innerHTML = after.innerHTML
+      else if (after && selector === ".tm-detail-meta") element.querySelector(".tm-detail-header").append(after)
+    })
+    this.bindRouteBadges()
+    if (focused) {
+      element.querySelectorAll("[data-focus-route]").forEach((badge) => {
+        if (badge.getAttribute("data-focus-route") === focused) badge.focus({preventScroll: true})
+      })
+    }
+
+    this.current.title = props.name || "Stop"
+    this.current.station = {lng, lat, name: props.name || "Stop"}
+    this.setTitle(this.current.title)
+    this.writeAddress("replace")
   },
 
   // What the view needs: each drawn agency's enabled modes, as lines at the
@@ -1262,7 +1503,9 @@ const TransitMap = {
     }
   },
 
+  // Resolves to the layer's GeoJSON.
   async loadFeed(key) {
+    if (this.feedData.has(key)) return this.feedData.get(key)
     if (this.pending.has(key)) return this.pending.get(key)
 
     const [feedId, cat, part, cell] = key.split(":")
@@ -1278,13 +1521,22 @@ const TransitMap = {
         response = await fetch(url)
       }
       if (!response.ok) throw new Error(`Could not load ${key}`)
-      this.feedData.set(key, await response.json())
+      const data = await response.json()
+      // Lines are marked with the agency they came from: what its rail is
+      // called depends on it, and /api/line asks for it.
+      const feed = Number(feedId)
+      ;(data.features || []).forEach(({properties}) => {
+        properties.feed = feed
+        if (Array.isArray(properties.lines)) properties.lines.forEach((line) => (line.feed = feed))
+      })
+      this.feedData.set(key, data)
+      return data
     })()
 
     this.pending.set(key, request)
 
     try {
-      await request
+      return await request
     } catch (error) {
       console.error(`Unable to load transit data for ${key}:`, error)
       throw error
@@ -1338,7 +1590,6 @@ const TransitMap = {
     }
 
     MODE_ORDER.forEach((cat) => (this.enabled.has(cat) ? this.setCategoryVisibility(cat) : this.hideCategory(cat)))
-    this.openPendingStation()
     this.openPendingLine()
     this.updateOpenStation()
     this.applyFocus()
@@ -1350,37 +1601,57 @@ const TransitMap = {
   // in white, every other line fades back, and the map frames all of it. The
   // line is found by what it is (mode, operator, name, colour) in every loaded
   // agency, so the whole line is framed, not just the tiles on screen.
-  focusLine(props) {
+  focusLine(props, fit = "always") {
     const line = {agency: props.agency ?? null, name: props.name ?? null, color: props.color ?? null}
-    this.focusFirstMatch(props.category, [line])
+    this.focusFirstMatch(props.category, [line], fit)
   },
 
   // A station lists routes, and the map draws lines that may group several
   // (New York's Q is drawn as the yellow "N Q R W"), so a route picked there
   // is matched by name and colour, else by its operator's line of that
   // colour, else by name alone. Returns whether anything matched.
-  focusRoute({category, agency, name, color}) {
-    return this.focusFirstMatch(category, [{agency, name, color}, {agency, color}, {agency, name}])
+  focusRoute({category, agency, name, color}, fit = "always") {
+    return this.focusFirstMatch(category, [{agency, name, color}, {agency, color}, {agency, name}], fit)
   },
 
-  focusFirstMatch(category, candidates) {
+  focusFirstMatch(category, candidates, fit = "always") {
     const match = candidates
       .map((fields) => ({category, fields}))
       .find((focus) => this.featuresMatching(focus).length > 0)
 
     if (!match) return false
+    const features = this.featuresMatching(match)
     this.serviceRequest = (this.serviceRequest || 0) + 1
-    this.focus = match
+    this.focus = {...match, feed: features[0].properties.feed}
     this.applyFocus()
-    this.fitFeatures(this.featuresMatching(match))
+    this.fitFeatures(features, fit)
     return true
+  },
+
+  // A line switched off, or whose agency is hidden, is gone from the map: its
+  // details close, and a station that had picked it out lets go of it.
+  dropHiddenLine() {
+    const line = this.focus?.fields && this.focus
+    if (!line || (this.enabled.has(line.category) && !this.hidden.has(line.feed))) return
+
+    if (this.current?.kind === "line") {
+      this.closePanel()
+      this.forgetView()
+      this.writeAddress("replace")
+    } else if (!line.stops) {
+      this.clearFocus()
+      this.panelElement()
+        ?.querySelectorAll("[data-focus-route]")
+        .forEach((badge) => badge.setAttribute("aria-pressed", "false"))
+    }
   },
 
   // A service's whole run, opened from a station's departures, picks out
   // the track it runs (/api/service/path) the way a clicked line does. Where
   // no track was found, its line stands in.
-  async focusService({service, line = {}}) {
+  async focusService({service, line = {}}, {fit = "always"} = {}) {
     const request = (this.serviceRequest = (this.serviceRequest || 0) + 1)
+    const choices = this.viewChoices
     let path = {}
 
     try {
@@ -1393,13 +1664,15 @@ const TransitMap = {
 
     // The run was closed, or another opened, while its track loaded.
     if (request !== this.serviceRequest) return
+    // A view chosen meanwhile is left alone.
+    if (choices !== this.viewChoices) fit = "never"
 
     const features = path.features || []
     const stops = path.stops || []
 
     if (features.length === 0 && line.category) {
       const route = {category: line.category, agency: line.agency, name: line.name, color: line.color}
-      if (this.focusRoute(route)) {
+      if (this.focusRoute(route, fit)) {
         // The line stands in for the track; the run's stations are still marked.
         this.focus = {...this.focus, stops}
         this.applyFocus()
@@ -1411,19 +1684,32 @@ const TransitMap = {
 
     this.focus = {category: line.category, features, stops}
     this.applyFocus()
-    this.fitFeatures([...features, ...stops])
+    this.fitFeatures([...features, ...stops], fit)
   },
 
-  // Fits the view to lines and points alike.
-  fitFeatures(features) {
+  // Fits the view to lines and points alike, keeping the view it had. With
+  // `fit` "if-outside", a view they already pass through is left alone, and
+  // with "never" any view is.
+  fitFeatures(features, fit = "always") {
+    if (fit === "never" || (fit === "if-outside" && this.inView(features))) return
+
     const bounds = new maplibregl.LngLatBounds()
     const extend = (coordinates) =>
       typeof coordinates[0] === "number" ? bounds.extend(coordinates) : coordinates.forEach(extend)
     features.forEach((feature) => extend(feature.geometry.coordinates))
 
     if (!bounds.isEmpty()) {
-      this.map.fitBounds(bounds, {padding: this.mapPadding(), maxZoom: 15, duration: 0})
+      this.keepView()
+      // The panel may still be loading what will fill it.
+      this.map.fitBounds(bounds, {padding: this.mapPadding({opening: true}), maxZoom: 15, duration: 0})
     }
+  },
+
+  inView(features) {
+    const view = this.map.getBounds()
+    const inside = (coordinates) =>
+      typeof coordinates[0] === "number" ? view.contains(coordinates) : coordinates.some(inside)
+    return features.some((feature) => inside(feature.geometry.coordinates))
   },
 
   clearFocus() {
@@ -1683,12 +1969,12 @@ const TransitMap = {
   // Each agency's stations, once each (a station serving two modes arrives in
   // both modes' responses), merged across agencies and handed to every mode
   // they serve.
-  mergedStops(keys) {
+  mergedStops(keys, data = this.feedData) {
     const unique = new Map()
 
     keys.forEach((key) => {
       const feedId = key.split(":")[0]
-      ;(this.feedData.get(key)?.features || []).forEach((feature) => {
+      ;(data.get(key)?.features || []).forEach((feature) => {
         const id = `${feedId}|${feature.geometry.coordinates.join(",")}|${feature.properties.name}`
         if (!unique.has(id)) unique.set(id, {feature, feed: feedId})
       })
@@ -1871,7 +2157,7 @@ const TransitMap = {
       },
     })
 
-    this.bindPopups(cat)
+    this.bindLayerPointers(cat)
   },
 
   casingFilter() {
@@ -1910,7 +2196,7 @@ const TransitMap = {
     this.map.addLayer(layer, beforeId)
   },
 
-  bindPopups(cat) {
+  bindLayerPointers(cat) {
     const ids = layerIds(cat)
     this.bindPointer([ids.stops, ids.labels, ids.line])
   },
@@ -1924,10 +2210,10 @@ const TransitMap = {
     })
   },
 
-  // A station's line badges focus their line on the map; the popup stays
+  // A station's line badges focus their line on the map; the panel stays
   // open, with the picked badge marked.
   bindRouteBadges() {
-    const element = this.popupElement()
+    const element = this.panelElement()
     if (!element) return
 
     element.querySelectorAll("[data-focus-route]").forEach((badge) => {
@@ -1943,30 +2229,136 @@ const TransitMap = {
     })
   },
 
-  // Jumps to a station (one picked in the search, or a stop on a service's
-  // run) and opens its details once its stops are drawn.
+  // Jumps to a station (one picked in the search, a stop on a service's run
+  // or on a line's list) and opens its details.
   showStation({lng, lat, name, title}) {
-    this.closePopup()
-    this.pendingLine = null
-    this.pendingStation = {lng, lat, name, title}
-    this.map.jumpTo({center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15)})
+    this.openFoundStation({lng, lat, name, title, fromPage: true}, {history: "push", move: true})
+  },
+
+  // Opens a station known only by where it is and what it is called, showing
+  // that while it is looked for. `fromPage` says the name is the page's own,
+  // not the address's, so it can be printed. With `move` the map goes to the
+  // station; otherwise only a station out of sight moves it.
+  async openFoundStation(wanted, {history, move, tab = null, train = null, focus = true}) {
+    const {lng, lat, fromPage} = wanted
+    const title = fromPage ? wanted.title || wanted.name : "Station"
+    const loading = (body) =>
+      `<div class="tm-detail-header">${this.titleHtml(title)}</div><div class="tm-detail-scroll">${body}</div>`
+
+    this.showPanel(loading(`<p class="tm-detail-empty" role="status">Loading the station…</p>`), {
+      marker: {lng, lat},
+      fixed: true,
+      focus,
+    })
+    const request = this.panelRequest
+    this.current = {kind: "station", station: {lng, lat, name: wanted.name}, tab, train}
+    this.setTitle(null)
+
+    if (history === "push") this.writeAddress("push")
+    if (move) {
+      this.forgetView()
+      this.centerOn([lng, lat], Math.max(this.map.getZoom(), 15))
+    }
+    const choices = this.viewChoices
+
+    const {feature, failed} = await this.findStation(wanted)
+    // Closed, or something else opened, while it was looked for.
+    if (request !== this.panelRequest) return
+
+    if (!feature) {
+      const element = this.showPanel(
+        `<div class="tm-detail-header">${this.titleHtml(title)}</div><div class="tm-detail-scroll">` +
+          (failed
+            ? `<div class="ui-notice" data-status="failure" role="alert"><span>Station failed to load.</span>` +
+              `<button type="button" class="ui-button ui-button--quiet ui-button--small ui-notice-end" data-station-retry>Retry</button></div>`
+            : `<p class="tm-detail-empty">No station found here.</p>`) +
+          `</div>`,
+        {marker: {lng, lat}, focus: false}
+      )
+      this.current = {kind: "station", station: {lng, lat, name: wanted.name}, tab, train}
+      element.querySelector("[data-station-retry]")?.addEventListener("click", (event) => {
+        event.stopPropagation()
+        this.openFoundStation(wanted, {history: "replace", move: false, tab, train})
+      })
+      return
+    }
+
+    const [x, y] = feature.geometry.coordinates
+    this.openStationPanel({lng: x, lat: y}, feature.properties, {history: "replace", tab, train, focus: false})
+    // A view chosen meanwhile is left alone. Otherwise a page opened without a
+    // view of its own goes to the station, and the rest see to it that its
+    // marker shows: an interchange's can stand well away from the point that
+    // was looked for.
+    if (choices !== this.viewChoices) return
+    if (!move && !this.loadedWithHash && !this.popped) this.centerOn([x, y], 15)
+    else this.showInView({lng: x, lat: y})
+  },
+
+  // Moves the map to a point only where it can't be seen.
+  showInView(lngLat) {
+    if (this.map.getBounds().contains(lngLat)) this.revealPoint(lngLat)
+    else this.centerOn([lngLat.lng, lngLat.lat], Math.max(this.map.getZoom(), 15))
+  },
+
+  // The station of that name at a point, from the stations of every agency
+  // around it, hidden or not: its rail modes, and whatever else is switched
+  // on, merged as the map merges them.
+  async findStation({lng, lat, name, title}) {
+    const [kx, ky] = kmScale(lat)
+    const [dx, dy] = [FIND_STATION_KM / kx, FIND_STATION_KM / ky]
+    const box = [lng - dx, lat - dy, lng + dx, lat + dy]
+    const cells = cellsFor("stops", box, [box.slice(0, 2), box.slice(2)])
+
+    const keys = this.feeds
+      // Up to the box and not the point: an agency's area can end just short
+      // of its last station.
+      .filter(({bounds: [[w, s], [e, n]]}) => w <= box[2] && e >= box[0] && s <= box[3] && n >= box[1])
+      .flatMap((feed) =>
+        MODE_ORDER.filter((cat) => STATION_MODES.includes(cat) || this.enabled.has(cat))
+          .filter((cat) => !feed.counts || (feed.counts[cat] || 0) > 0)
+          .flatMap((cat) => cells.map((cell) => `${feed.id}:${cat}:stops:${cell}`))
+      )
+
+    const loads = await Promise.allSettled(keys.map((key) => this.loadFeed(key)))
+    const data = new Map(keys.map((key, i) => [key, loads[i].value]))
+    const stations = [...new Set([...this.mergedStops(keys, data).values()].flat())]
+    const found = pickStation(stations, {lng, lat, name, title})
+    return {feature: found?.feature, failed: loads.some((load) => load.status === "rejected")}
   },
 
   // Frames a line picked in the search, and opens its details once it is
   // drawn.
   showLine({bounds, ...line}) {
-    this.closePopup()
-    this.clearFocus()
-    this.pendingStation = null
-    this.pendingLine = line
-    this.map.fitBounds(bounds, {padding: this.mapPadding(), duration: 0})
+    this.closePanel()
+    this.forgetView()
+    this.current = {
+      kind: "line",
+      line: {category: line.category, agency: line.agency ?? "", name: line.name ?? "", color: line.color ?? ""},
+    }
+    this.writeAddress("push")
+    this.pendingLine = {...line, choices: this.viewChoices, options: {history: "replace"}}
+    this.keepView()
+    this.map.fitBounds(bounds, {padding: this.mapPadding({opening: true}), duration: 0})
   },
 
   // A station's details: its departures, when it has any to show, and its
-  // lines. The departure board runs until the popup closes.
-  openStationPopup(lngLat, props) {
+  // lines. The departure board runs until the panel closes. `train` is the
+  // service of a departure whose run is open.
+  openStationPanel(lngLat, props, {history = "push", tab = null, train = null, focus = true} = {}) {
     const ids = departureIds(props)
-    this.openPopup(lngLat, this.stationPopupHtml(props, ids.length > 0, lngLat), () => this.clearFocus())
+    const element = this.showPanel(this.stationPanelHtml(props, ids.length > 0, lngLat), {
+      marker: lngLat,
+      fixed: ids.length > 0,
+      focus,
+    })
+    const name = props.name || "Stop"
+    this.current = {
+      kind: "station",
+      station: {lng: lngLat.lng, lat: lngLat.lat, name},
+      title: name,
+      tab: null,
+      train: ids.length > 0 ? train : null,
+    }
     this.openStation = {
       lng: lngLat.lng,
       lat: lngLat.lat,
@@ -1975,36 +2367,77 @@ const TransitMap = {
       ids,
       lines: listOf(props.lines).length,
     }
+    this.setTitle(name)
     this.bindRouteBadges()
     this.bindStationTabs()
     // With departures, the photos have a tab of their own and wait for it.
     this.showNearbyPhotos(lngLat, {radius: 250, lazy: ids.length > 0})
+    element.querySelector(`#station-tab-${tab}`)?.click()
+    if (history) this.writeAddress(history)
 
-    const panel = ids.length ? this.popupElement()?.querySelector("[data-departures]") : null
-    if (panel) {
-      this.departureBoard = new DepartureBoard(panel, ids, {
-        onStation: (station) => this.showStation(station),
-        // A service's run picks out its track; back on the board, it lets go.
-        onService: (departure) => (departure ? this.focusService(departure) : this.clearFocus()),
-      })
-      this.departureBoard.start()
+    const panel = ids.length ? element.querySelector("[data-departures]") : null
+    if (!panel) return
+
+    this.departureBoard = new DepartureBoard(panel, ids, {
+      onStation: (station) => this.showStation(station),
+      // A service's run picks out its track; back on the board, it lets go.
+      onService: (departure) => this.showService(departure),
+    })
+    this.departureBoard.start()
+    if (this.current.train) {
+      const focused = document.activeElement
+      this.restoring = true
+      this.departureBoard.openService({service: this.current.train})
+      this.restoring = false
+      // The run takes the focus to its way back; restored, it stays where
+      // opening the panel left it.
+      if (focused === document.body) document.activeElement.blur()
+      else focused?.focus({preventScroll: true})
     }
   },
 
-  // Departures and Lines are tabs; the arrow keys move between them
-  // (DESIGN.md section 7.21).
+  // A departure's run opened (or, with null, closed): the address says so, and
+  // the map frames its track or goes back to the view before it.
+  showService(departure) {
+    if (departure) {
+      this.current.train = departure.service
+      this.writeAddress("push")
+      this.focusService(departure, {fit: this.restoring ? "if-outside" : "always"})
+      return
+    }
+
+    this.current.train = null
+    this.writeAddress("push")
+    this.clearFocus()
+    this.restoreView()
+    // The board puts the focus on the departure; one it doesn't have yet
+    // leaves it on the title.
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) this.panelTitle()?.focus({preventScroll: true})
+    })
+  },
+
+  // Departures, Lines and Photos are tabs; the arrow keys move between them
+  // (DESIGN.md section 7.21). Each keeps its own place in the list.
   bindStationTabs() {
-    const element = this.popupElement()
+    const element = this.panelElement()
     const tabs = [...(element?.querySelectorAll("[role='tab']") || [])]
+    const scroller = element?.querySelector(".tm-detail-scroll")
+    const scrolled = new Map()
 
     const select = (tab) => {
+      const before = tabs.find((other) => other.getAttribute("aria-selected") === "true")
+      scrolled.set(before, scroller.scrollTop)
       tabs.forEach((other) => {
         const selected = other === tab
         other.setAttribute("aria-selected", String(selected))
         other.tabIndex = selected ? 0 : -1
         element.querySelector(`#${other.getAttribute("aria-controls")}`).hidden = !selected
       })
+      scroller.scrollTop = scrolled.get(tab) || 0
       if (element.querySelector(`#${tab.getAttribute("aria-controls")} [data-photos]`)) this.nearbyPhotos?.start()
+      this.current.tab = tab === tabs[0] ? null : tab.id.replace("station-tab-", "")
+      this.writeAddress("replace")
     }
 
     tabs.forEach((tab, index) => {
@@ -2023,7 +2456,7 @@ const TransitMap = {
     })
   },
 
-  stationPopupHtml(props, withDepartures = false, lngLat = null) {
+  stationPanelHtml(props, withDepartures = false, lngLat = null) {
     const lines = listOf(props.lines)
     const fallback = this.stationFallbackCategory(props)
     const groups = this.stationModeGroups(lines, fallback)
@@ -2031,27 +2464,27 @@ const TransitMap = {
     const sep = `<span class="ui-sep">·</span>`
 
     const meta = groups.length
-      ? `<div class="tm-popup-meta"><span>${lineTotal} ${lineTotal === 1 ? "line" : "lines"}` +
+      ? `<div class="tm-detail-meta"><span>${lineTotal} ${lineTotal === 1 ? "line" : "lines"}` +
         `${sep}${groups.length} ${groups.length === 1 ? "mode" : "modes"}</span></div>`
       : ""
 
     const body = groups.length
-      ? `<div class="tm-popup-body">${groups
+      ? `<div class="tm-detail-body" data-station-lines>${groups
           .map((group) => {
             const operator = this.sharedOperator(group.lines)
             const operatorHtml = operator
-              ? `<span class="tm-popup-operator ui-truncate" title="${this.escapeHtml(operator)}">` +
+              ? `<span class="tm-detail-operator ui-truncate" title="${this.escapeHtml(operator)}">` +
                 `${this.escapeHtml(operator)}</span>`
               : ""
             return (
-              `<section class="tm-popup-mode">` +
-              `<header class="tm-popup-mode-head">` +
+              `<section class="tm-detail-mode">` +
+              `<header class="tm-detail-mode-head">` +
               this.swatchHtml(group.color) +
               `<span class="ui-label">${this.escapeHtml(group.label)}</span>` +
               operatorHtml +
-              `<span class="tm-popup-count ui-mono">${group.lines.length}</span>` +
+              `<span class="tm-detail-count ui-mono">${group.lines.length}</span>` +
               `</header>` +
-              `<div class="tm-popup-lines">${group.lines
+              `<div class="tm-detail-lines">${group.lines
                 .map((line) => {
                   const mark =
                     this.swatchHtml(line.color) + `<span class="ui-truncate">${this.escapeHtml(line.label)}</span>`
@@ -2068,22 +2501,18 @@ const TransitMap = {
             )
           })
           .join("")}</div>`
-      : `<p class="tm-popup-empty">No lines listed for this stop.</p>`
+      : `<p class="tm-detail-empty" data-station-lines>No lines listed for this stop.</p>`
 
-    const header =
-      `<div class="tm-popup-header">` +
-      `<div class="tm-popup-title">${this.escapeHtml(props.name || "Stop")}</div>` +
-      meta +
-      `</div>`
+    const header = `<div class="tm-detail-header">` + this.titleHtml(props.name || "Stop") + meta + `</div>`
 
     const name = props.name || "Stop"
     const photos = lngLat ? nearbyPhotosHtml(lngLat, this.photoSearchQuery(name, lngLat)) : ""
 
-    if (!withDepartures) return `<div class="tm-popup">${header}${body}${photos}</div>`
+    if (!withDepartures) return `${header}<div class="tm-detail-scroll">${body}${photos}</div>`
 
     return (
-      `<div class="tm-popup tm-popup--departures">${header}` +
-      `<div class="ui-tabs tm-popup-tabs" role="tablist" aria-label="Station details">` +
+      header +
+      `<div class="ui-tabs tm-detail-tabs" role="tablist" aria-label="Station details">` +
       `<button type="button" class="ui-tab" role="tab" id="station-tab-departures" aria-selected="true"` +
       ` aria-controls="station-panel-departures">Departures</button>` +
       `<button type="button" class="ui-tab" role="tab" id="station-tab-lines" aria-selected="false" tabindex="-1"` +
@@ -2092,8 +2521,8 @@ const TransitMap = {
         ? `<button type="button" class="ui-tab" role="tab" id="station-tab-photos" aria-selected="false" tabindex="-1"` +
           ` aria-controls="station-panel-photos">Photos</button>`
         : "") +
-      `</div>` +
-      `<div class="tm-popup-body tm-departures-panel" role="tabpanel" id="station-panel-departures"` +
+      `</div><div class="tm-detail-scroll">` +
+      `<div class="tm-detail-body tm-departures-panel" role="tabpanel" id="station-panel-departures"` +
       ` aria-labelledby="station-tab-departures" data-departures></div>` +
       `<div role="tabpanel" id="station-panel-lines" aria-labelledby="station-tab-lines" hidden>${body}</div>` +
       (photos
@@ -2101,6 +2530,10 @@ const TransitMap = {
         : "") +
       `</div>`
     )
+  },
+
+  titleHtml(title, mark = "") {
+    return `<h2 class="tm-detail-title" id="map-detail-title" tabindex="-1">${mark}<span>${this.escapeHtml(title)}</span></h2>`
   },
 
   // A colour from the data, shown as a swatch beside its name (DESIGN.md
@@ -2139,6 +2572,7 @@ const TransitMap = {
         this.hideMapNotice()
         const lngLat = [coords.longitude, coords.latitude]
 
+        this.forgetView()
         if (!this.userMarker) {
           const marker = document.createElement("div")
           marker.className = "user-location-dot"
@@ -2165,146 +2599,191 @@ const TransitMap = {
     )
   },
 
-  // Details of what was clicked: a popup at the point on a wide screen, a
-  // panel along the bottom of the map on a phone, where a popup would run
-  // off the edge.
-  openPopup(lngLat, html, onClose) {
-    this.closePopup()
-    this.popupOnClose = onClose
+  // Puts details in the panel: beside a wide map under the search box, along
+  // the bottom of a phone's. `marker` rings a point on the map, `fixed` keeps
+  // the panel one height whatever it holds, and `focus` takes the focus to its
+  // title. Closing gives the focus back to where it was before.
+  showPanel(html, {marker = null, fixed = false, focus = true} = {}) {
+    const panel = this.el.querySelector("[data-map-detail]")
+    const inside = panel.contains(document.activeElement)
+    const lost = !panel.hidden && document.activeElement === document.body
+    if (!inside && !lost) this.returnFocus = document.activeElement
 
-    if (this.narrow()) {
-      const panel = this.el.querySelector("[data-map-detail]")
-      panel.querySelector("[data-map-detail-body]").innerHTML = html
-      panel.hidden = false
-      panel.scrollTop = 0
-      // The panel has no tip pointing at what it describes, so a ring marks it.
+    this.closePanel({keepOpen: true})
+    panel.querySelector("[data-map-detail-body]").innerHTML = html
+    panel.classList.toggle("tm-detail--fixed", fixed)
+    panel.hidden = false
+
+    if (marker) {
       const ring = document.createElement("div")
       ring.className = "tm-selected"
-      this.selectedMarker = new maplibregl.Marker({element: ring}).setLngLat(lngLat).addTo(this.map)
+      this.selectedMarker = new maplibregl.Marker({element: ring}).setLngLat(marker).addTo(this.map)
+    }
+
+    // Focus that was in the panel would be lost with what it was on.
+    const dropped = inside && !panel.contains(document.activeElement)
+    if (focus || dropped) this.panelTitle()?.focus({preventScroll: true})
+    return panel
+  },
+
+  // Lets go of what the panel shows: its timers, its ring and the line or run
+  // picked out on the map.
+  closePanel({keepOpen = false} = {}) {
+    this.panelRequest = (this.panelRequest || 0) + 1
+    this.departureBoard?.stop()
+    this.departureBoard = null
+    this.linePanel?.stop()
+    this.linePanel = null
+    this.nearbyPhotos?.stop()
+    this.nearbyPhotos = null
+    this.selectedMarker?.remove()
+    this.selectedMarker = null
+    this.pendingLine = null
+    this.openStation = null
+    this.current = null
+    this.clearFocus()
+
+    const panel = this.el.querySelector("[data-map-detail]")
+    if (panel && !keepOpen) {
+      panel.hidden = true
+      panel.querySelector("[data-map-detail-body]").innerHTML = ""
+      this.setTitle(null)
+    }
+  },
+
+  // The visitor closes what is open: the address says so, the view a line or
+  // a run had framed comes back, and so does the focus.
+  dismiss() {
+    const panel = this.panelElement()
+    if (!panel && !this.current && !this.focus) return
+
+    const inside = panel?.contains(document.activeElement) || document.activeElement === document.body
+    this.closePanel()
+    this.writeAddress("push")
+    this.restoreView()
+    if (inside) this.giveFocusBack()
+  },
+
+  giveFocusBack() {
+    const before = this.returnFocus
+    const target = before?.isConnected && before !== document.body ? before : this.map.getCanvas()
+    target.focus({preventScroll: true})
+  },
+
+  panelElement() {
+    return this.el.querySelector("[data-map-detail]:not([hidden])")
+  },
+
+  panelTitle() {
+    return this.panelElement()?.querySelector(".tm-detail-title")
+  },
+
+  setTitle(name) {
+    document.title = name ? `${name} · Transit Maps` : DEFAULT_TITLE
+  },
+
+  // -- the address ------------------------------------------------------------
+
+  // Writes what is open into the address. A "push" adds a history entry, once
+  // MapLibre has written the view to the one being left, so each keeps its
+  // own. Nothing is written when the address already says so. LiveView's
+  // history state goes over unchanged, so Back doesn't rebuild the page.
+  writeAddress(mode) {
+    const {kind, station, train, tab, line} = this.current || {}
+    const open = kind === "station" ? {station, train, tab} : kind === "line" ? {line} : {}
+    const search = addressSearch(location.search, open)
+    if (search === queryString(new URLSearchParams(location.search))) return
+
+    if (mode === "push" && !this.restoring) {
+      this.map._hash?._updateHashUnthrottled()
+      history.pushState(history.state, "", `${location.pathname}${search}${location.hash}`)
+    } else {
+      history.replaceState(history.state, "", `${location.pathname}${search}${location.hash}`)
+    }
+  },
+
+  filtersIn(search) {
+    const params = new URLSearchParams(search)
+    return URL_STATE_KEYS.map((key) => `${key}=${params.get(key)}`).join("&")
+  },
+
+  // Opens or closes what the address now says, when the page loads and on
+  // Back and Forward. The view comes with the address's #hash, so the map only
+  // moves for something that would be out of sight.
+  restoreAddress({popped = false} = {}) {
+    const wanted = readAddress(location.search)
+    this.popped = popped
+
+    if (popped) {
+      this.forgetView()
+      // A line still waiting for its track belongs to the address just left:
+      // the view about to come back may have it drawn.
+      this.pendingLine = null
+      // The view is set now, not at the hashchange that follows.
+      this.map._hash?._onHashChange()
+      const filters = this.filtersIn(location.search)
+      if (filters !== this.filterQuery) {
+        this.filterQuery = filters
+        this.pushEvent("restore-filters", {query: location.search})
+      }
+    }
+
+    this.restoring = true
+    try {
+      if (wanted.station) this.restoreStation(wanted, {focus: popped})
+      else if (wanted.line) this.restoreLine(wanted.line, {focus: popped})
+      else if (popped) this.restoreNothing()
+    } finally {
+      this.restoring = false
+    }
+  },
+
+  restoreNothing() {
+    const panel = this.panelElement()
+    const inside = panel?.contains(document.activeElement) || document.activeElement === document.body
+    // Also with no panel yet: a line picked in the search waits for its track.
+    this.closePanel()
+    if (panel && inside) this.giveFocusBack()
+  },
+
+  restoreStation({station, train, tab}, {focus}) {
+    const current = this.current
+    const same =
+      current?.kind === "station" &&
+      this.departureBoard &&
+      current.station.name === station.name &&
+      current.station.lat.toFixed(5) === station.lat.toFixed(5) &&
+      current.station.lng.toFixed(5) === station.lng.toFixed(5)
+
+    if (!same) {
+      this.openFoundStation(station, {history: "replace", move: false, tab, train, focus})
       return
     }
 
-    // A departure board needs a little more room than a list of lines.
-    const maxWidth = html.includes("tm-popup--departures") ? "336px" : "288px"
-    this.popup = new maplibregl.Popup({closeButton: true, closeOnClick: false, maxWidth})
-      .setLngLat(lngLat)
-      .setHTML(html)
-      .addTo(this.map)
-    this.popup.on("close", () => this.closePopup())
-    this.bindPopupDrag(lngLat)
-  },
-
-  // A popup can be dragged by its header out of the way of what it covers
-  // (a service's run, picked out under a station's popup). Once moved it
-  // stays where it was put while the map moves under it, its tip no longer
-  // pointing anywhere, and a ring marks the place it describes instead.
-  bindPopupDrag(lngLat) {
-    const popup = this.popup
-    const element = popup.getElement()
-    const handle = element.querySelector(".tm-popup-header")
-    if (!handle) return
-
-    handle.classList.add("tm-popup-handle")
-    handle.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || event.target.closest("button, a, input, select, textarea")) return
-      event.preventDefault()
-      event.stopPropagation()
-      handle.setPointerCapture(event.pointerId)
-
-      const start = {x: event.clientX, y: event.clientY}
-      const tip = this.popupPin || this.map.project(popup.getLngLat())
-      const box = element.getBoundingClientRect()
-      const frame = this.map.getContainer().getBoundingClientRect()
-      // Where the popup can go: wholly inside the map, a margin from its edges.
-      const margin = 8
-      const left = tip.x - (box.left - frame.left)
-      const top = tip.y - (box.top - frame.top)
-      const bounds = {
-        minX: margin + left,
-        maxX: Math.max(margin + left, frame.width - margin - (box.width - left)),
-        minY: margin + top,
-        maxY: Math.max(margin + top, frame.height - margin - (box.height - top)),
-      }
-      const clamp = (value, min, max) => Math.min(Math.max(value, min), max)
-
-      const move = (moveEvent) => {
-        if (this.popup !== popup) return
-        const x = clamp(tip.x + moveEvent.clientX - start.x, bounds.minX, bounds.maxX)
-        const y = clamp(tip.y + moveEvent.clientY - start.y, bounds.minY, bounds.maxY)
-        this.pinPopup(lngLat, {x, y})
-      }
-      const end = () => {
-        handle.removeEventListener("pointermove", move)
-        handle.removeEventListener("pointerup", end)
-        handle.removeEventListener("pointercancel", end)
-        handle.classList.remove("tm-popup-handle--dragging")
-      }
-
-      handle.classList.add("tm-popup-handle--dragging")
-      handle.addEventListener("pointermove", move)
-      handle.addEventListener("pointerup", end)
-      handle.addEventListener("pointercancel", end)
-    })
-  },
-
-  // Holds the popup at `point` on screen, its place (`lngLat`) ringed.
-  pinPopup(lngLat, point) {
-    const popup = this.popup
-
-    if (!this.popupPin) {
-      const element = popup.getElement()
-      // Keep the side it opened on, so it doesn't flip as it nears an edge.
-      const anchor = [...element.classList].find((name) => name.startsWith("maplibregl-popup-anchor-"))
-      if (anchor) popup.options.anchor = anchor.replace("maplibregl-popup-anchor-", "")
-      element.classList.add("tm-popup--moved")
-      this.el.dataset.popupMoved = "true"
-
-      const ring = document.createElement("div")
-      ring.className = "tm-selected"
-      this.selectedMarker = new maplibregl.Marker({element: ring}).setLngLat(lngLat).addTo(this.map)
-
-      this.popupPinHandler = () => this.popup?.setLngLat(this.map.unproject(this.popupPin))
-      this.map.on("move", this.popupPinHandler)
+    // The same station: only its run or its tab changes.
+    const open = current.train && JSON.stringify(Object.values(current.train))
+    if (train && open !== JSON.stringify(Object.values(train))) {
+      if (this.departureBoard.serviceView) this.departureBoard.closeService(current.train)
+      this.departureBoard.openService({service: train})
+    } else if (!train && this.departureBoard.serviceView) {
+      this.departureBoard.closeService(current.train)
     }
-
-    this.popupPin = point
-    popup.setLngLat(this.map.unproject(point))
+    this.panelElement().querySelector(`#station-tab-${tab || "departures"}`)?.click()
+    this.showInView(station)
   },
 
-  closePopup() {
-    const onClose = this.popupOnClose
-    this.popupOnClose = null
-    this.departureBoard?.stop()
-    this.departureBoard = null
-    this.nearbyPhotos?.stop()
-    this.nearbyPhotos = null
+  restoreLine(line, {focus}) {
+    const current = this.current
+    const keys = ["category", "agency", "name", "color"]
+    const open = this.panelElement() && current?.kind === "line"
+    if (open && keys.every((key) => current.line[key] === line[key])) return
 
-    if (this.popup) {
-      const popup = this.popup
-      this.popup = null
-      popup.remove()
-    }
-
-    this.selectedMarker?.remove()
-    this.selectedMarker = null
-
-    if (this.popupPinHandler) this.map.off("move", this.popupPinHandler)
-    this.popupPinHandler = null
-    this.popupPin = null
-    this.openStation = null
-    delete this.el.dataset.popupMoved
-
-    const panel = this.el.querySelector("[data-map-detail]")
-    if (panel && !panel.hidden) {
-      panel.hidden = true
-      panel.querySelector("[data-map-detail-body]").innerHTML = ""
-    }
-
-    if (onClose) onClose()
-  },
-
-  popupElement() {
-    return this.popup ? this.popup.getElement() : this.el.querySelector("[data-map-detail]:not([hidden])")
+    this.closePanel()
+    // A page opened without a view of its own goes to the line.
+    const fit = this.loadedWithHash || this.popped ? "if-outside" : "always"
+    this.pendingLine = {...line, fromAddress: true, choices: this.viewChoices, options: {history: "replace", fit, focus}}
+    // Opens it from what is loaded, or once the view is known not to have it.
+    if (this.styleReady) this.syncLayers()
   },
 
   narrow() {

@@ -82,7 +82,7 @@ test("draws lines that arrive before the basemap tiles", async ({page}) => {
   await expect.poll(async () => Number(await page.locator("#transit-map").getAttribute("data-drawn-lines"))).toBeGreaterThan(0)
 })
 
-// A station's popup opens on its departures, which refresh while it stays
+// A station's panel opens on its departures, which refresh while it stays
 // open, and keeps its lines a tab away.
 test("shows a station's departures and lines", async ({page}) => {
   await setMapZoom(page, 14, [-0.1276, 51.5072])
@@ -213,7 +213,7 @@ test("a tap on a station's name opens that station, not the one beside it", asyn
       properties: {name},
     })
     const names = []
-    hook.openStationPopup = (_lngLat, {name}) => names.push(name)
+    hook.openStationPanel = (_lngLat, {name}) => names.push(name)
     hook.map.queryRenderedFeatures = (area, {layers}) => {
       const point = typeof area[0] === "number"
       if (point && layers.some((id) => id.endsWith("-labels"))) return [station("Named", -0.13)]
@@ -289,43 +289,6 @@ test("picks out a departure's run on the map", async ({page}) => {
   await expect(map).toHaveAttribute("data-focus", "")
   await expect(map).toHaveAttribute("data-focus-stops", "0")
   await expect(map).toHaveAttribute("data-focus-stations", "0")
-})
-
-// A popup in the way can be dragged aside by its header, and stays there
-// while the map moves under it.
-test("drags a station's popup out of the way", async ({page}) => {
-  await setMapZoom(page, 14, [-0.1276, 51.5072])
-  const box = await page.locator("#transit-map canvas").boundingBox()
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-
-  const popup = page.locator(".maplibregl-popup")
-  const header = popup.locator(".tm-popup-header")
-  await expect(header).toBeVisible()
-  // Measured once the departures are in, so the popup is done growing.
-  await expect(popup.locator(".tm-departure")).toHaveCount(3)
-  const before = await popup.boundingBox()
-  const grip = await header.boundingBox()
-
-  await page.mouse.move(grip.x + 20, grip.y + 10)
-  await page.mouse.down()
-  await page.mouse.move(grip.x - 180, grip.y + 160, {steps: 6})
-  await page.mouse.up()
-
-  const map = page.locator("#transit-map")
-  await expect(map).toHaveAttribute("data-popup-moved", "true")
-  const moved = await popup.boundingBox()
-  expect(moved.x).toBeLessThan(before.x - 150)
-  expect(moved.y).toBeGreaterThan(before.y + 130)
-
-  // The map moves; the popup doesn't.
-  await setMapZoom(page, 13, [-0.1, 51.52])
-  const after = await popup.boundingBox()
-  expect(Math.abs(after.x - moved.x)).toBeLessThan(2)
-  expect(Math.abs(after.y - moved.y)).toBeLessThan(2)
-
-  await page.keyboard.press("Escape")
-  await expect(popup).toHaveCount(0)
-  await expect(map).not.toHaveAttribute("data-popup-moved", "true")
 })
 
 // A station's Photos tab shows pictures taken nearby, from Wikimedia
@@ -410,9 +373,13 @@ test("station names and line names switch separately", async ({page}) => {
 // "Loading map…" staying up for ever, and Retry asks for the style again.
 test("a basemap that fails to load can be retried", async ({page}) => {
   let failing = true
-  await page.route("**/tiles/styles/positron", (route) =>
-    failing ? route.fulfill({status: 500, body: "Unavailable"}) : route.continue()
-  )
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  await page.route("**/tiles/styles/positron", async (route) => {
+    if (failing) return route.fulfill({status: 500, body: "Unavailable"})
+    await held
+    await route.continue()
+  })
   await page.reload()
 
   const notice = page.locator("[data-map-notice]")
@@ -424,6 +391,7 @@ test("a basemap that fails to load can be retried", async ({page}) => {
   await notice.locator("[data-map-notice-retry]").click()
   await expect(notice).toBeHidden()
   await expect(page.locator(".map-loading")).toBeVisible()
+  release()
   await expect(page.locator("#transit-map")).toHaveAttribute("data-map-ready", "true", {timeout: 60_000})
   await expect(page.locator("#transit-map")).toHaveAttribute("data-transit-ready", "true")
 })
@@ -573,8 +541,9 @@ test("finds a station without a mouse", async ({page}) => {
   await page.keyboard.press("Enter")
   await expect(page.locator("#search-results")).toHaveCount(0)
   await expect(input).not.toBeFocused()
-  const popup = page.locator(".maplibregl-popup")
-  await expect(popup).toBeVisible({timeout: 30_000})
+  const panel = page.locator("[data-map-detail]")
+  await expect(panel).toBeVisible({timeout: 30_000})
+  await expect(panel.locator(".tm-detail-title")).toBeFocused()
 
   await page.keyboard.press("/")
   await expect(page.locator("#search-results")).toBeVisible()
@@ -582,13 +551,13 @@ test("finds a station without a mouse", async ({page}) => {
   await expect(page.locator("#search-results")).toHaveCount(0)
   await expect(input).toBeFocused()
   await expect(input).toHaveValue("euston")
-  await expect(popup).toBeVisible()
+  await expect(panel).toBeVisible()
 
   // Enter straight after typing, before the list has arrived, takes the first
   // result, and the results stay closed.
   await input.fill("paddington")
   await page.keyboard.press("Enter")
-  await expect(popup).toContainText("Paddington", {timeout: 30_000})
+  await expect(panel).toContainText("Paddington", {timeout: 30_000})
   await expect(input).not.toBeFocused()
   await expect(page.locator("#search-results")).toHaveCount(0)
 })
@@ -617,4 +586,439 @@ test("returns focus when the add dialog is cancelled", async ({page}) => {
   await page.locator("#add-cancel").click()
   await expect(dialog).toHaveCount(0)
   await expect(input).toBeFocused()
+})
+
+const panel = (page) => page.locator("[data-map-detail]")
+
+// Clicks the middle of the map, on the station the fixtures put there.
+const openCentralStation = async (page, zoom = 14) => {
+  await setMapZoom(page, zoom, [-0.1276, 51.5072])
+  const canvas = page.locator("#transit-map canvas")
+  const box = await canvas.boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+}
+
+const view = (page) =>
+  inMap(page, (hook) => ({lng: hook.map.getCenter().lng, lat: hook.map.getCenter().lat, zoom: hook.map.getZoom()}))
+
+const expectView = async (page, wanted) => {
+  await expect.poll(async () => Math.abs((await view(page)).zoom - wanted.zoom)).toBeLessThan(0.02)
+  const now = await view(page)
+  expect(Math.abs(now.lng - wanted.lng)).toBeLessThan(0.001)
+  expect(Math.abs(now.lat - wanted.lat)).toBeLessThan(0.001)
+}
+
+for (const [width, height] of [[1280, 800], [390, 844]]) {
+  test(`the panel keeps its box and its header at ${width}x${height}`, async ({page}) => {
+    await page.setViewportSize({width, height})
+    let release
+    const held = new Promise((resolve) => (release = resolve))
+    await page.route("**/api/departures?*", async (route) => {
+      await held
+      const board = departuresFixture()
+      board.departures = Array.from({length: 30}, (_, i) => ({...board.departures[1], destination: `Town ${i}`}))
+      await route.fulfill({json: board})
+    })
+    await setMapZoom(page, 14, [-0.1276, 51.5072])
+    const box = await page.locator("#transit-map canvas").boundingBox()
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+    await expect(panel(page)).toContainText("Loading departures…")
+    const loading = await panel(page).boundingBox()
+    release()
+    await expect(panel(page).locator(".tm-departure")).toHaveCount(30)
+    expect(await panel(page).boundingBox()).toEqual(loading)
+    for (const tab of ["lines", "photos", "departures"]) {
+      await page.locator(`#station-tab-${tab}`).click()
+      expect(await panel(page).boundingBox()).toEqual(loading)
+    }
+
+    const title = panel(page).locator(".tm-detail-title")
+    const before = await title.boundingBox()
+    await panel(page).locator(".tm-detail-scroll").evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await expect(panel(page).locator(".tm-departures-more")).toBeInViewport()
+    expect(await title.boundingBox()).toEqual(before)
+    await expect(title).toBeInViewport()
+    await expect(page.locator("[data-map-detail-close]")).toBeInViewport()
+  })
+}
+
+test("rings a searched station in the part of a phone's map left free", async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844})
+  await inMap(page, (hook) => void hook.showStation({lng: -0.1276, lat: 51.5072, name: "London Central"}))
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+
+  const ring = await page.locator(".tm-selected").boundingBox()
+  const sheet = await panel(page).boundingBox()
+  const search = await page.locator(".tm-side-bar").boundingBox()
+  expect(ring.y + ring.height / 2).toBeGreaterThan(search.y + search.height)
+  expect(ring.y + ring.height / 2).toBeLessThan(sheet.y)
+  expect(Math.abs(ring.x + ring.width / 2 - 195)).toBeLessThan(2)
+})
+
+test("moves a station opened under the panel clear of it", async ({page}) => {
+  await openCentralStation(page)
+  await page.keyboard.press("Escape")
+  await setMapZoom(page, 14, [-0.1076, 51.5072])
+  const at = await inMap(page, (hook) => hook.map.project([-0.1276, 51.5072]))
+  const box = await page.locator("#transit-map canvas").boundingBox()
+  await page.mouse.click(box.x + at.x, box.y + at.y)
+  await expect(panel(page)).toBeVisible()
+
+  const ring = await page.locator(".tm-selected").boundingBox()
+  const sheet = await panel(page).boundingBox()
+  expect(Math.abs(ring.x + ring.width / 2 - (sheet.x + sheet.width + 40))).toBeLessThan(3)
+})
+
+test("Back and Forward step through a station and a train", async ({page}) => {
+  await openCentralStation(page)
+  await expect(page).toHaveURL(/station=51\.50720,-0\.12760,London\+Central/)
+  await expect(page).toHaveTitle("London Central · Transit Maps")
+  const station = await view(page)
+
+  await panel(page).locator("[data-service]").first().click()
+  await expect(page.locator(".tm-service-destination")).toBeVisible()
+  await expect(page).toHaveURL(/train=1~T1~2026-03-02~1~\d+/)
+
+  await page.goBack()
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  await expect(page.locator(".tm-service-destination")).toHaveCount(0)
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "")
+  await expectView(page, station)
+
+  await page.goBack()
+  await expect(panel(page)).toBeHidden()
+  await expect(page).not.toHaveURL(/station=/)
+  await expect(page).toHaveTitle("Transit Maps · Explore public transport")
+
+  await page.goForward()
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  await expect(page).toHaveURL(/station=/)
+  await expect(page).not.toHaveURL(/train=/)
+  // The page was not rebuilt on the way.
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-map-ready", "true")
+})
+
+test("a reload shows an open train again", async ({page}) => {
+  await openCentralStation(page)
+  await panel(page).locator("[data-service]").first().click()
+  await expect(page.locator(".tm-service-destination")).toBeVisible()
+
+  await page.reload()
+  await expect(page.locator(".tm-service-destination")).toContainText("Stratford International")
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "service")
+  await expect(page).toHaveURL(/train=/)
+
+  await page.locator("[data-service-back]").click()
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  await expect(page).not.toHaveURL(/train=/)
+})
+
+// A city is somewhere else: the station left behind closes, and Back opens it
+// again where it was.
+test("a city picked in the search closes the station that was open", async ({page}) => {
+  await openCentralStation(page)
+  const before = await view(page)
+  await page.locator("#search-input").fill("reykjavik")
+  await page.locator("#search-options [id^=result-city]").first().click()
+  await expect(panel(page)).toBeHidden()
+  await expect(page).not.toHaveURL(/station=/)
+  expect((await view(page)).lat).toBeGreaterThan(60)
+
+  await page.goBack()
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  await expectView(page, before)
+})
+
+// An agency's area is where most of its stations and its lines are, and those
+// are drawn a little simplified: the last station can lie just outside.
+test("opens a station just past the edge of its agency's area", async ({page}) => {
+  await inMap(page, (hook) => {
+    hook.feeds = hook.feeds.map((feed) => ({...feed, bounds: [[-8.8, 49.7], [-0.1286, 59.2]]}))
+    hook.showStation({lng: -0.1276, lat: 51.5072, name: "London Central"})
+  })
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+})
+
+const RAIL_LINE = {category: "rail", agency: "Visual Transit", name: "Rail Line", color: "#5856D6"}
+
+// A line picked in the search opens once its track is drawn. Going back
+// before that lets go of it, and going forward opens it after all.
+test("Back lets go of a searched line that isn't drawn yet", async ({page}) => {
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  await page.route("**/api/routes.geojson?*", async (route) => {
+    await held
+    await route.fallback()
+  })
+  await inMap(page, (hook, line) => void hook.showLine({...line, bounds: [[-3.4, 53.2], [-3.1, 53.4]]}), RAIL_LINE)
+  await expect(page).toHaveURL(/line=rail/)
+
+  await page.goBack()
+  await expect(page).not.toHaveURL(/line=/)
+  await page.goForward()
+  await expect(page).toHaveURL(/line=rail/)
+  await expect(panel(page)).toBeHidden()
+  release()
+  await expect(panel(page).locator(".tm-detail-title")).toContainText("Rail Line")
+})
+
+// A line named by the address and out of sight is asked of the server; the
+// answer to an address already left changes nothing.
+test("a line found after going back stays closed", async ({page}) => {
+  await inMap(page, (hook) => {
+    const push = hook.pushEvent
+    hook.pushEvent = function (event, payload, reply) {
+      if (event === "line-bounds") window.foundLine = () => reply({bounds: [[-0.5, 51.4], [0.1, 51.6]]})
+      else push.call(this, event, payload, reply)
+    }
+    const elsewhere = "&line=rail~Visual+Transit~Another+Line~%23123456"
+    history.pushState(history.state, "", location.search + elsewhere + location.hash)
+    history.pushState(history.state, "", location.search.replace(elsewhere, "") + location.hash)
+  })
+  const start = page.url()
+
+  await page.goBack()
+  await page.waitForFunction(() => window.foundLine)
+  await page.goForward()
+  await expect(page).toHaveURL(start)
+  await page.evaluate(() => window.foundLine())
+  await expect(page).toHaveURL(start)
+  await expect(panel(page)).toBeHidden()
+})
+
+// What a line's panel is about has to be on the map: switched off, it closes,
+// and the address no longer names it.
+test("a line closes when its mode is switched off", async ({page}) => {
+  await inMap(page, (hook, line) => void hook.showLine({...line, bounds: [[-0.5, 51.4], [0.1, 51.6]]}), RAIL_LINE)
+  await expect(panel(page).locator(".tm-detail-title")).toContainText("Rail Line")
+  const framed = await view(page)
+  await page.locator("#map-menu-button").click()
+  await page.locator("#layer-toggle-metro").click({force: true})
+  await expect(page).toHaveURL(/line=rail/)
+  await page.locator("#layer-toggle-rail").click({force: true})
+  await expect(page).not.toHaveURL(/line=/)
+  await page.keyboard.press("Escape")
+  await expect(page.locator("#map-menu")).toHaveCount(0)
+  await expect(panel(page)).toBeHidden()
+  await expectView(page, framed)
+
+  // A station that had picked it out stays open, and lets go of it.
+  await inMap(page, (hook) => void hook.showStation({lng: -0.1276, lat: 51.5072, name: "London Central"}))
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  await page.locator("#station-tab-lines").click()
+  await panel(page).locator("[data-focus-route]", {hasText: "Ferry Line"}).click()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "line")
+  await page.locator("#map-menu-button").click()
+  await page.locator("#layer-toggle-ferry").click({force: true})
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "")
+  await page.keyboard.press("Escape")
+  await expect(panel(page)).toBeVisible()
+  await expect(panel(page).locator("[data-focus-route][aria-pressed='true']")).toHaveCount(0)
+})
+
+// What a hidden agency had loaded is let go of. Shown again, it loads again
+// where the map is, without waiting for it to move.
+test("an agency shown again is back on the map", async ({page}) => {
+  const drawn = async () => Number(await page.locator("#transit-map").getAttribute("data-drawn-lines"))
+  const before = await drawn()
+  await page.locator("#map-menu-button").click()
+  const toggle = page.locator("[id^=agency-toggle-]").first()
+  await toggle.click({force: true})
+  await expect.poll(drawn).toBeLessThan(before)
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-map-idle", "true")
+  await toggle.click({force: true})
+  await expect.poll(drawn).toBe(before)
+})
+
+// A run frames its track, but not over a view the visitor chose while it was
+// still loading.
+test("a track that comes late leaves the view alone", async ({page}) => {
+  let release
+  const held = new Promise((resolve) => (release = resolve))
+  await page.route("**/api/service/path?*", async (route) => {
+    await held
+    await route.fallback()
+  })
+  await openCentralStation(page)
+  await panel(page).locator("[data-service]").first().click()
+  await expect(page.locator(".tm-service-destination")).toBeVisible()
+  await page.locator("#map-zoom-in").click()
+  const chosen = await view(page)
+  release()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "service")
+  await expectView(page, chosen)
+})
+
+// Close up, an interchange's marker can be a street away from the stop the
+// search knows.
+test("a searched station's ring is in view close up", async ({page}) => {
+  await setMapZoom(page, 19, [-0.1276, 51.5072])
+  await inMap(page, (hook) => void hook.showStation({lng: -0.1236, lat: 51.5072, name: "London Central"}))
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  const ring = await page.locator(".tm-selected").boundingBox()
+  const sheet = await panel(page).boundingBox()
+  expect(ring.x).toBeGreaterThan(sheet.x + sheet.width)
+  expect(ring.x + ring.width).toBeLessThan(1280)
+  expect((await view(page)).zoom).toBeCloseTo(19, 1)
+})
+
+// Dozens of lines under one finger, from an agency that doesn't say its name:
+// they scroll by themselves, and the chosen one's stops keep their room.
+test("lists a line's stops beside dozens of others", async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844})
+  await page.route("**/api/routes.geojson?*", async (route) => {
+    const category = new URL(route.request().url()).searchParams.get("cats")
+    const features = Array.from({length: category === "metro" ? 40 : 0}, (_, i) => ({
+      type: "Feature",
+      geometry: {type: "LineString", coordinates: [[-0.3019, 51.5154], [-0.1276, 51.5072], [0.0032, 51.5413]]},
+      properties: {name: `Branch ${i + 1}`, agency: null, color: "#00782A", category, long_name: null},
+    }))
+    await route.fulfill({json: {type: "FeatureCollection", features}})
+  })
+  await page.route("**/api/stops.geojson?*", (route) => route.fulfill({json: {type: "FeatureCollection", features: []}}))
+  await page.reload()
+  await page.locator("#transit-map[data-map-idle='true']").waitFor()
+  await setMapZoom(page, 12, [-0.1276, 51.5072])
+  const box = await page.locator("#transit-map canvas").boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+  const chips = panel(page).locator(".tm-detail-chips")
+  await expect(chips.locator(".ui-chip")).toHaveCount(40)
+  await expect(panel(page).locator(".tm-line-ends")).toBeInViewport()
+  await expect(panel(page).locator(".tm-stop-row").last()).toBeInViewport({ratio: 1})
+  expect(await chips.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  await chips.locator(".ui-chip").last().click()
+  await expect(panel(page).locator(".tm-detail-title")).toHaveText("Branch 1")
+  await expect(chips.locator(".ui-chip[aria-pressed='true']")).toBeInViewport()
+})
+
+// The page is left while a station is still looked for: nothing opens on what
+// is no longer there.
+test("a map that is gone opens nothing", async ({page}) => {
+  const opened = await inMap(page, async (hook) => {
+    const wanted = {lng: -0.1276, lat: 51.5072, name: "London Central"}
+    hook.showStation(wanted)
+    const looked = hook.findStation(wanted)
+    hook.destroyed()
+    await looked
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return Boolean(hook.departureBoard)
+  })
+  expect(opened).toBe(false)
+})
+
+test("closing a train returns to the view before it", async ({page}) => {
+  await openCentralStation(page)
+  const before = await view(page)
+  await panel(page).locator("[data-service]").first().click()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "service")
+  await expect.poll(async () => (await view(page)).zoom).not.toBe(before.zoom)
+
+  await page.locator("[data-service-back]").click()
+  await expectView(page, before)
+
+  // A view the visitor chose meanwhile stays.
+  await panel(page).locator("[data-service]").first().click()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-focus", "service")
+  await page.locator("#map-zoom-in").click()
+  const chosen = await view(page)
+  await page.locator("[data-service-back]").click()
+  await expectView(page, chosen)
+})
+
+test("focus goes to the panel's title and back, one Esc a layer", async ({page}) => {
+  const canvas = page.locator("#transit-map canvas")
+  await openCentralStation(page)
+  await expect(panel(page).locator(".tm-detail-title")).toBeFocused()
+
+  await panel(page).locator("[data-service]").first().click()
+  await expect(page.locator("[data-service-back]")).toBeFocused()
+  await page.locator("#map-menu-button").focus()
+  await page.keyboard.press("Enter")
+  await expect(page.locator("#map-menu")).toBeVisible()
+
+  await page.keyboard.press("Escape")
+  await expect(page.locator("#map-menu")).toHaveCount(0)
+  await expect(page.locator("#map-menu-button")).toBeFocused()
+  await expect(page.locator(".tm-service-destination")).toBeVisible()
+
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".tm-service-destination")).toHaveCount(0)
+  await expect(panel(page)).toBeVisible()
+
+  await page.keyboard.press("Escape")
+  await expect(panel(page)).toBeHidden()
+
+  await openCentralStation(page)
+  await page.locator("[data-map-detail-close]").click()
+  await expect(canvas).toBeFocused()
+})
+
+// Two agencies' lines on the same track: each is a chip, and the panel says
+// where the chosen one goes.
+test("chooses among the lines at one spot, and among a line's routes", async ({page}) => {
+  await page.route("**/api/routes.geojson?*", async (route) => {
+    const category = new URL(route.request().url()).searchParams.get("cats")
+    const line = (name, color) => ({
+      type: "Feature",
+      geometry: {type: "LineString", coordinates: [[-0.3019, 51.5154], [-0.1276, 51.5072], [0.0032, 51.5413]]},
+      properties: {name, agency: "Visual Transit", color, category, long_name: null},
+    })
+    const features = category === "metro" ? [line("Circle", "#FFD300"), line("District", "#00782A")] : []
+    await route.fulfill({json: {type: "FeatureCollection", features}})
+  })
+  await page.route("**/api/stops.geojson?*", (route) => route.fulfill({json: {type: "FeatureCollection", features: []}}))
+  await page.reload()
+  await page.locator("#transit-map[data-map-idle='true']").waitFor()
+  await setMapZoom(page, 14, [-0.1276, 51.5072])
+  const before = await view(page)
+  const box = await page.locator("#transit-map canvas").boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+  const chips = panel(page).locator(".tm-detail-chips .ui-chip")
+  await expect(chips).toHaveCount(2)
+  await chips.filter({hasText: "District"}).click()
+  await expect(panel(page).locator(".tm-detail-title")).toHaveText("District")
+  await expect(panel(page).locator(".ui-chip[aria-pressed='true']")).toContainText("District")
+  await expect(panel(page).locator(".ui-chip[aria-pressed='true']")).toBeFocused()
+  // Under the pointer the pressed chip keeps a label that can be read.
+  await panel(page).locator(".ui-chip[aria-pressed='true']").hover()
+  const readable = await panel(page)
+    .locator(".ui-chip[aria-pressed='true']")
+    .evaluate((chip) => getComputedStyle(chip).color !== getComputedStyle(chip).backgroundColor)
+  expect(readable).toBe(true)
+  await expect(page).toHaveURL(/line=metro~Visual\+Transit~District~%2300782A/)
+
+  await expect(panel(page).locator(".tm-line-ends")).toContainText("Heathrow – Stratford International")
+  await expect(panel(page).locator(".tm-line-count")).toHaveText("3 stops")
+  await panel(page).locator("[data-line-route]").selectOption({label: "Heathrow – Alexandra Palace via Camden"})
+  await expect(panel(page).locator(".tm-line-ends")).toContainText("Heathrow – Alexandra Palace")
+  await expect(panel(page).locator(".tm-stop-row")).toHaveText(["Heathrow", "Alexandra Palace"])
+
+  await page.keyboard.press("Escape")
+  await expectView(page, before)
+  await page.goBack()
+  await expect(panel(page).locator(".tm-detail-title")).toHaveText("District")
+
+  await panel(page).locator(".tm-stop-row", {hasText: "Heathrow"}).click()
+  await expect(panel(page).locator(".tm-detail-title")).toHaveText("Heathrow")
+  await expect(panel(page)).toContainText("No station found here.")
+})
+
+test("a place names its nearest station", async ({page}) => {
+  await openCentralStation(page, 14)
+  await page.keyboard.press("Escape")
+  await inMap(page, (hook) => void hook.openPlacePanel({lng: -0.1276, lat: 51.5094}, {name: "A Gallery", class: "art_gallery"}))
+  const row = panel(page).locator("[data-nearest-station]")
+  await expect(row).toContainText("London Central")
+  await expect(row).toContainText("240 m")
+  await expect(page).not.toHaveURL(/station=/)
+
+  await row.click()
+  await expect(panel(page).locator(".tm-detail-title")).toHaveText("London Central")
+
+  await inMap(page, (hook) => void hook.openPlacePanel({lng: -0.1276, lat: 51.53}, {name: "Far off", class: "art_gallery"}))
+  await expect(panel(page).locator("[data-nearest-station]")).toHaveCount(0)
 })

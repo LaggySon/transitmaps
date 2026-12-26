@@ -13,7 +13,7 @@ const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"])
 const BUSY_ERROR = "cirrussearch-too-busy-error"
 const RETRY_DELAYS = [800, 2000]
 
-// Results by query, so reopening a popup shows its photos at once.
+// Results by query, so reopening the panel shows its photos at once.
 const cache = new Map()
 
 const escapeHtml = (value) =>
@@ -104,7 +104,7 @@ const externalLink = (href, label, id) =>
   `<a class="ui-link" id="${id}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">` +
   `${label} <span aria-hidden="true">↗</span></a>`
 
-// The section the popup shows: the photos (filled in by NearbyPhotos) and
+// The section the details panel shows: the photos (filled in by NearbyPhotos) and
 // links out. `query` is what to search Google Images for.
 export const nearbyPhotosHtml = (lngLat, query) =>
   `<section class="tm-photos" aria-label="Photos nearby">` +
@@ -116,14 +116,13 @@ export const nearbyPhotosHtml = (lngLat, query) =>
   `</section>`
 
 // Fills a `[data-photos]` element with the photos nearest `lngLat`. Loading
-// starts on `start()` (a popup's Photos tab waits until it is opened) and
-// stops with the popup. `onRender` runs whenever the section changes size.
+// starts on `start()` (a station's Photos tab waits until it is opened) and
+// stops with the panel.
 export class NearbyPhotos {
-  constructor(el, lngLat, {radius = 150, onRender = () => {}} = {}) {
+  constructor(el, lngLat, {radius = 150} = {}) {
     this.el = el
     this.lngLat = lngLat
     this.radius = radius
-    this.onRender = onRender
     this.started = false
   }
 
@@ -156,14 +155,12 @@ export class NearbyPhotos {
         event.stopPropagation()
         this.load()
       })
-      this.onRender()
     }
   }
 
   render(photos) {
     if (photos.length === 0) {
       this.el.innerHTML = `<p class="tm-photos-status">No photos taken here on Wikimedia Commons yet.</p>`
-      this.onRender()
       return
     }
 
@@ -178,6 +175,5 @@ export class NearbyPhotos {
         )
         .join("")}</ul>` +
       `<p class="tm-photos-credit">Photos from Wikimedia Commons. Select one for its author and licence.</p>`
-    this.onRender()
   }
 }

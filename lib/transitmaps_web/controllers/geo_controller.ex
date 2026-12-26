@@ -6,6 +6,7 @@ defmodule TransitmapsWeb.GeoController do
   alias Transitmaps.Gtfs
   alias Transitmaps.Gtfs.{Cells, Feed, GeoJsonCache}
   alias Transitmaps.Repo
+  alias TransitmapsWeb.CachedResponse
 
   @empty %{type: "FeatureCollection", features: []}
 
@@ -60,25 +61,7 @@ defmodule TransitmapsWeb.GeoController do
           GeoJsonCache.fetch({kind, :unknown}, fn -> @empty end)
       end
 
-    conn =
-      conn
-      |> put_resp_content_type("application/json")
-      |> put_resp_header("etag", etag)
-      |> put_resp_header("cache-control", "public, max-age=300")
-      |> put_resp_header("vary", "accept-encoding")
-
-    cond do
-      etag in get_req_header(conn, "if-none-match") ->
-        send_resp(conn, 304, "")
-
-      gzip_accepted?(conn) ->
-        conn
-        |> put_resp_header("content-encoding", "gzip")
-        |> send_resp(200, gzipped)
-
-      true ->
-        send_resp(conn, 200, body)
-    end
+    CachedResponse.send_json(conn, {body, gzipped, etag})
   end
 
   # The cache key for a real feed's response. A page load asks for dozens
@@ -95,10 +78,4 @@ defmodule TransitmapsWeb.GeoController do
   end
 
   defp feed_key(_kind, _param, _categories), do: :error
-
-  defp gzip_accepted?(conn) do
-    conn
-    |> get_req_header("accept-encoding")
-    |> Enum.any?(&String.contains?(&1, "gzip"))
-  end
 end

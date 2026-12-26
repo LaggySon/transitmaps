@@ -265,6 +265,19 @@ defmodule Transitmaps.GtfsTest do
       assert length(Gtfs.merge_colocated_stops([full, %{short | lat: 40.7530}])) == 2
     end
 
+    test "reaches as far north and south as east and west, wherever it is" do
+      for step <- 0..20 do
+        lat = 40.7 + step * 0.0007
+        south = station("Canal St", lat, -74.0053)
+
+        assert [_joined] =
+                 Gtfs.merge_colocated_stops([south, station("Canal St", lat + 0.0022, -74.0053)])
+
+        assert [_south, _north] =
+                 Gtfs.merge_colocated_stops([south, station("Canal St", lat + 0.0023, -74.0053)])
+      end
+    end
+
     test "gives a bus stop to the nearest station, without linking two" do
       west = station("West", 51.5000, -0.1000)
       east = station("East", 51.5000, -0.0989)

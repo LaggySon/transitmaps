@@ -13,6 +13,9 @@ defmodule Transitmaps.StationNamesTest do
           {"Châtelet", "Chatelet"},
           {"33rd Street", "33 St"},
           {"Stratford (London)", "Stratford"},
+          {"Yonkers Amtrak Station", "Yonkers"},
+          {"HOBOKEN TERMINAL LIGHT RAIL STATION", "HOBOKEN"},
+          {"SECAUCUS UPPER LEVEL", "SECAUCUS LOWER LEVEL"},
           {"Alexanderplatz Bhf (Berlin)", "S+U Alexanderplatz (Berlin)"}
         ] do
       test "#{a} is #{b}" do
@@ -62,6 +65,21 @@ defmodule Transitmaps.StationNamesTest do
       assert StationNames.display("Canada Water ELL") == "Canada Water"
       assert StationNames.display("Stratford (London)") == "Stratford"
       assert StationNames.display("Edgware Road (Bakerloo)") == "Edgware Road (Bakerloo)"
+    end
+
+    test "drops which part of the station a stop is" do
+      assert StationNames.display("2ND STREET LIGHT RAIL STATION") == "2nd Street"
+
+      assert StationNames.display("PENNSAUKEN TRANSIT CENTER LIGHT RAIL STA") ==
+               "Pennsauken Transit Center"
+
+      assert StationNames.display("SECAUCUS LOWER LEVEL") == "Secaucus"
+    end
+
+    test "drops Amtrak's own name" do
+      assert StationNames.display("Yonkers Amtrak Station") == "Yonkers"
+      assert StationNames.display("Alpine Amtrak") == "Alpine"
+      assert StationNames.display("Barstow Amtrak Bus Stop") == "Barstow Amtrak Bus Stop"
     end
 
     test "writes a name in capitals in title case" do

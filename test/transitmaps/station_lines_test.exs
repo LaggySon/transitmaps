@@ -71,15 +71,32 @@ defmodule Transitmaps.StationLinesTest do
              Map.take(line.properties, [:name, :agency, :category, :color])
   end
 
-  test "a route that isn't drawn keeps its own name", %{feed: feed} do
-    Repo.delete_all(Route)
+  test "a route without a path is part of its operator's line", %{feed: feed} do
+    [drawn] = lines_at_first_station(feed)
+    Repo.update_all(from(r in Route, where: r.route_id == "2"), set: [geometry: nil])
 
-    assert [%{properties: %{lines: lines}}] =
-             Gtfs.stop_feature_collection(["rail"], feed.id).features
+    assert lines_at_first_station(feed) == [drawn]
+  end
 
-    assert Enum.map(lines, & &1.name) == [
-             "London Kings Cross - Leeds",
-             "London Kings Cross - Hull"
-           ]
+  test "a route without a path keeps its own name where its operator has no colour", %{feed: feed} do
+    Repo.insert!(%Stop{
+      feed_id: feed.id,
+      stop_id: "C",
+      name: "Aldgate",
+      lat: 51.6,
+      lon: -0.3,
+      categories: ["metro"],
+      lines: [%{"name" => "7", "agency" => "Acme", "category" => "metro", "color" => "#112233"}]
+    })
+
+    assert [%{properties: %{lines: [line]}}] =
+             Gtfs.stop_feature_collection(["metro"], feed.id).features
+
+    assert %{name: "7", agency: "Acme", category: "metro", color: "#112233"} = line
+  end
+
+  defp lines_at_first_station(feed) do
+    [%{properties: %{lines: lines}}] = Gtfs.stop_feature_collection(["rail"], feed.id).features
+    lines
   end
 end

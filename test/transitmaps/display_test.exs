@@ -228,6 +228,17 @@ defmodule Transitmaps.DisplayTest do
       end
     end
 
+    test "keeps the initials an agency goes by" do
+      routes = [
+        route("1", "Sonoma-Marin Area Rail Transit", @track,
+          short_name: "SMART",
+          long_name: "Main Line"
+        )
+      ]
+
+      assert name_of(routes) == ["SMART"]
+    end
+
     test "never shows a pair of station codes" do
       routes = [route("1", "Acme", @track, short_name: "GBSPX -> FRPNO", long_name: "A -> B")]
       refute "GBSPX -> FRPNO" in name_of(routes)

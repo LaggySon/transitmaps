@@ -337,11 +337,21 @@ defmodule Transitmaps.Display.Identity do
   defp code_name?(_route), do: false
 
   # Capital letters standing in for a proper name ("MNEG" for the Gladstone
-  # Branch). "DLR" is its own long name, so riders do see it.
-  defp letter_code?(%{short_name: short, long_name: long}) when is_binary(short),
-    do: Regex.match?(~r/^\p{Lu}{3,}$/u, short) and proper_name?(long, short)
+  # Branch). Not "DLR", its own long name, nor "SMART", the initials its
+  # agency goes by: riders do see those.
+  defp letter_code?(%{short_name: short, long_name: long, agency_name: agency})
+       when is_binary(short) do
+    Regex.match?(~r/^\p{Lu}{3,}$/u, short) and proper_name?(long, short) and
+      initials(agency) != short
+  end
 
   defp letter_code?(_route), do: false
+
+  defp initials(name) do
+    ~r/\p{L}+/u
+    |> Regex.scan(name || "")
+    |> Enum.map_join(fn [word] -> word |> String.first() |> String.upcase() end)
+  end
 
   # What a long name that describes a journey is written with.
   @journey_marks [" - ", " – ", "--", "->", "→", "<->", " to "]

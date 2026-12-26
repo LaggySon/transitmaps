@@ -9,7 +9,8 @@
 export const STATION_MERGE_KM = 0.25
 const STOP_MERGE_KM = 0.05
 
-export const kmScale = (lat) => [111.32 * Math.cos((lat * Math.PI) / 180), 110.57]
+const KM_PER_LAT = 110.57
+export const kmScale = (lat) => [111.32 * Math.cos((lat * Math.PI) / 180), KM_PER_LAT]
 export const lineKey = (line) => line.key || `${line.name}|${line.agency}`
 
 // The stops under a station marker that have departures to show
@@ -25,16 +26,21 @@ export const departureIds = (props) => {
 const stopNode = ({feature, feed}, index) => {
   const {properties, geometry} = feature
   const [lon, lat] = geometry.coordinates
-  const [kx, ky] = kmScale(lat)
   const whole = String(properties.name || "").toLowerCase()
   const split = (value) => (typeof value === "string" ? value : whole).split(" ").filter(Boolean)
   const words = typeof properties.words === "string" ? split(properties.words) : whole ? [whole] : []
   const core = typeof properties.core === "string" ? split(properties.core) : words
 
-  return {index, feature, feed, x: lon * kx, y: lat * ky, station: Boolean(properties.station), words, core}
+  return {index, feature, feed, lon, lat, station: Boolean(properties.station), words, core}
 }
 
-const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+// In kilometres, both longitudes scaled at one latitude: each at its own
+// would add an east-west gap to a north-south one (at New York, 85 m to
+// every 100 m).
+const distance = (a, b) => {
+  const [kx, ky] = kmScale((a.lat + b.lat) / 2)
+  return Math.hypot((a.lon - b.lon) * kx, (a.lat - b.lat) * ky)
+}
 const subset = (part, whole) => part.every((word) => whole.includes(word))
 const equal = (a, b) => a.length === b.length && subset(a, b)
 const same = (a, b) => a.words.length > 0 && b.words.length > 0 && (equal(a.words, b.words) || equal(a.core, b.core))
@@ -52,29 +58,35 @@ const fits = (nodes) => {
   return nodes.every((node) => node === hub || same(node, hub) || (covers(hub, node) && !hubFeeds.has(node.feed)))
 }
 
-// A grid of cells `radius` across, so everything within the radius of a
-// point is in its cell or one touching it.
+// A grid of cells just over `radius` across, so everything within the radius
+// of a point is in its cell or one touching it. Each row counts its columns
+// at its own latitude.
 const grid = (nodes, radius) => {
+  const size = radius * 1.01
   const cells = new Map()
-  const cellOf = (node) => [Math.floor(node.x / radius), Math.floor(node.y / radius)]
+  const rowOf = ({lat}) => Math.floor((lat * KM_PER_LAT) / size)
+  const columnOf = ({lon}, row) => Math.floor((lon * kmScale((row * size) / KM_PER_LAT)[0]) / size)
   nodes.forEach((node) => {
-    const key = cellOf(node).join(",")
+    const row = rowOf(node)
+    const key = `${columnOf(node, row)},${row}`
     if (!cells.has(key)) cells.set(key, [])
     cells.get(key).push(node)
   })
 
-  // The stops within the radius of `node`, itself left out.
+  // The stops within the radius of `node`, itself left out, nearest first.
   return (node) => {
-    const [cx, cy] = cellOf(node)
     const near = []
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        ;(cells.get(`${cx + dx},${cy + dy}`) || []).forEach((other) => {
-          if (other !== node && distance(node, other) <= radius) near.push(other)
+    const home = rowOf(node)
+    for (let row = home - 1; row <= home + 1; row++) {
+      const column = columnOf(node, row)
+      for (let dx = -1; dx <= 1; dx++) {
+        ;(cells.get(`${column + dx},${row}`) || []).forEach((other) => {
+          const km = distance(node, other)
+          if (other !== node && km <= radius) near.push({node: other, km})
         })
       }
     }
-    return near
+    return near.sort((a, b) => a.km - b.km)
   }
 }
 
@@ -82,8 +94,8 @@ const grid = (nodes, radius) => {
 const pairsWithin = (nodes, radius) => {
   const near = grid(nodes, radius)
   return nodes
-    .flatMap((a) => near(a).filter((b) => b.index > a.index).map((b) => [a, b]))
-    .sort((p, q) => distance(...p) - distance(...q))
+    .flatMap((a) => near(a).filter(({node}) => node.index > a.index).map(({node, km}) => ({a, b: node, km})))
+    .sort((p, q) => p.km - q.km)
 }
 
 // Which group each stop is in: every stop starts alone.
@@ -177,10 +189,10 @@ export const mergeColocatedStops = (entries) => {
   // Equal names first; then names that cover one another, nearest first,
   // while the group they make is still one place.
   const pairs = pairsWithin(stations, STATION_MERGE_KM)
-  pairs.forEach(([a, b]) => {
+  pairs.forEach(({a, b}) => {
     if (same(a, b)) groups.join(a, b)
   })
-  pairs.forEach(([a, b]) => {
+  pairs.forEach(({a, b}) => {
     if (groups.of(a) === groups.of(b) || !(covers(a, b) || covers(b, a))) return
     if (fits([...groups.of(a), ...groups.of(b)])) groups.join(a, b)
   })
@@ -189,11 +201,11 @@ export const mergeColocatedStops = (entries) => {
   // station near them chain among themselves.
   const nearStations = grid(stations, STOP_MERGE_KM)
   const apart = others.filter((node) => {
-    const nearest = nearStations(node).sort((a, b) => distance(node, a) - distance(node, b))[0]
-    if (nearest) groups.join(nearest, node)
+    const [nearest] = nearStations(node)
+    if (nearest) groups.join(nearest.node, node)
     return !nearest
   })
-  pairsWithin(apart, STOP_MERGE_KM).forEach(([a, b]) => groups.join(a, b))
+  pairsWithin(apart, STOP_MERGE_KM).forEach(({a, b}) => groups.join(a, b))
 
   return groups
     .all()

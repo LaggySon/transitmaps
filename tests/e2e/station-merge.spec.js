@@ -74,6 +74,20 @@ test("calls Penn Station what most agencies call it", () => {
   expect(merged.find((marker) => marker.properties.names.includes("34 St-Penn Station"))).toBeTruthy()
 })
 
+test("reaches as far north and south as east and west, wherever it is", () => {
+  const joins = (lat, north) =>
+    mergeColocatedStops([
+      stop("a", "Fulton St", [-74.0077, lat], {words: "fulton st"}),
+      stop("b", "Fulton St", [-74.0077, lat + north], {words: "fulton st"}),
+    ]).length === 1
+
+  for (let step = 0; step <= 20; step++) {
+    const lat = 40.7 + step * 0.0007
+    expect(joins(lat, 0.0022), `243 m north of ${lat}`).toBe(true)
+    expect(joins(lat, 0.0023), `254 m north of ${lat}`).toBe(false)
+  }
+})
+
 test("never lets a bus stop join two stations", () => {
   const merged = mergeColocatedStops([
     stop("a", "West", [-0.1000, 51.5], {words: "west"}),

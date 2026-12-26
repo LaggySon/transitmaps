@@ -258,19 +258,35 @@ defmodule Transitmaps.Gtfs do
     flood(found ++ queue, joined_to, visited, [index | members])
   end
 
-  # Cells are one radius across, so every stop within the radius is in this
-  # cell or one touching it.
+  # Cells are just over one radius across, so every stop within the radius is
+  # in this cell or one touching it. Each row counts its columns at its own
+  # latitude: counted at the stop's, a stop a street further north could be
+  # two columns over (New York is that far from Greenwich).
   defp cell(stop, radius_km) do
-    {kx, ky} = Geometry.km_scale([stop.lon, stop.lat])
-    {trunc(stop.lon * kx / radius_km), trunc(stop.lat * ky / radius_km)}
+    row = row(stop, radius_km)
+    {column(stop, row, radius_km), row}
   end
 
-  defp neighbours(stop, cells, radius_km) do
-    {cx, cy} = cell(stop, radius_km)
+  defp row(stop, radius_km) do
+    {_kx, ky} = Geometry.km_scale([stop.lon, stop.lat])
+    floor(stop.lat * ky / cell_km(radius_km))
+  end
 
-    for dx <- -1..1,
-        dy <- -1..1,
-        item <- Map.get(cells, {cx + dx, cy + dy}, []),
+  defp column(stop, row, radius_km) do
+    {_kx, ky} = Geometry.km_scale([stop.lon, stop.lat])
+    {kx, _ky} = Geometry.km_scale([stop.lon, row * cell_km(radius_km) / ky])
+    floor(stop.lon * kx / cell_km(radius_km))
+  end
+
+  defp cell_km(radius_km), do: radius_km * 1.01
+
+  defp neighbours(stop, cells, radius_km) do
+    home = row(stop, radius_km)
+
+    for row <- (home - 1)..(home + 1),
+        column = column(stop, row, radius_km),
+        dx <- -1..1,
+        item <- Map.get(cells, {column + dx, row}, []),
         do: item
   end
 
@@ -442,22 +458,25 @@ defmodule Transitmaps.Gtfs do
   defp put_departure_ids(properties, ids), do: Map.put(properties, :ids, ids)
 
   # A station's route, listed as the line the map draws it in (the same
-  # name, agency, category and colour), so picking it there finds it. A route
-  # that isn't drawn keeps its own name, with the operator's brand colour.
+  # name, agency, category and colour), so picking it there finds it.
   # Stored line entries may be atom- or string-keyed (structs vs jsonb).
   defp present_line(line, line_index) do
     entry = Map.new([:name, :agency, :category, :color], &{&1, line_value(line, &1)})
 
+    drawn =
+      Map.get_lazy(line_index, Identity.line_index_key(entry), fn -> undrawn_line(entry) end)
+
     # `key` says which line this is, so the map can recount an interchange
     # after merging stations from several agencies.
-    case Map.fetch(line_index, Identity.line_index_key(entry)) do
-      {:ok, drawn} ->
-        Map.put(drawn, :key, drawn_key(drawn))
+    Map.put(drawn, :key, drawn_key(drawn))
+  end
 
-      :error ->
-        color = Identity.brand_color(entry.agency, entry.category) || entry.color
-        key = line |> drawn_line_key() |> Tuple.to_list() |> Enum.join("|")
-        Map.put(%{entry | color: color}, :key, key)
+  # A route without a path isn't drawn. A brand-coloured operator's is still
+  # part of the operator's one line; any other keeps its own name.
+  defp undrawn_line(entry) do
+    case Identity.brand_color(entry.agency, entry.category) do
+      nil -> entry
+      color -> %{entry | name: entry.agency, color: color}
     end
   end
 

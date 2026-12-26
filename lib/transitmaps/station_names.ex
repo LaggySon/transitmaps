@@ -55,8 +55,13 @@ defmodule Transitmaps.StationNames do
     railroad train terminal terminals terminus international intl int platform plat track
     gleis quai voie bay stand entrance exit northbound southbound eastbound westbound nb sb
     eb wb inbound outbound the de du des da do di del della la le les el and und et y of at
-    stasjon skysstasjon bussterminal jarnvagsstation resecentrum staziun
+    stasjon skysstasjon bussterminal jarnvagsstation resecentrum staziun amtrak sta
+    arrival arrivals departure departures
   ))
+
+  # Which part of a station a stop is, not which station: NJ Transit's
+  # "Hoboken Terminal Light Rail Station" and "Secaucus Lower Level".
+  @part ~r/\b(light rail|(upper|lower) level)\b/u
 
   # City names a station's name may start with ("London Waterloo").
   @cities [
@@ -85,6 +90,7 @@ defmodule Transitmaps.StationNames do
       name
       |> fold()
       |> without_brackets()
+      |> String.replace(@part, " ")
       |> String.replace(~r/['’‘`´.]/u, "")
       |> String.replace(~r/^\s*s\s*\+\s*u\b/u, " ")
       |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
@@ -138,11 +144,21 @@ defmodule Transitmaps.StationNames do
 
   defp subset?(part, whole), do: Enum.all?(part, &(&1 in whole))
 
+  # What feeds add to a station's name that its signs leave out: TfL's East
+  # London Line code and city, Amtrak's own name, and the parts of
+  # NJ Transit's stations.
+  @additions [
+    ~r/\s+ELL$/u,
+    ~r/\s+\(London\)$/u,
+    ~r/\s+Amtrak(\s+Sta(tion)?)?$/u,
+    ~r/\s+Light Rail\s+(Sta(tion)?|Arrival|Departure)$/iu,
+    ~r/\s+(Upper|Lower) Level$/iu
+  ]
+
   @doc "A name as it is shown."
   def display(name) when is_binary(name) do
-    name
-    |> String.replace(~r/\s+ELL$/u, "")
-    |> String.replace(~r/\s+\(London\)$/u, "")
+    @additions
+    |> Enum.reduce(name, &String.replace(&2, &1, ""))
     |> title_case_shouting()
     |> String.trim()
   end

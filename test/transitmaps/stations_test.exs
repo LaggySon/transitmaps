@@ -5,8 +5,8 @@ defmodule Transitmaps.StationsTest do
   alias Transitmaps.{Search, Stations}
 
   setup do
-    rail = Repo.insert!(%Feed{name: "rail"})
-    metro = Repo.insert!(%Feed{name: "metro"})
+    rail = Repo.insert!(%Feed{name: "stations-rail"})
+    metro = Repo.insert!(%Feed{name: "stations-metro"})
 
     stop = fn feed, id, name, {lon, lat}, categories ->
       Repo.insert!(%Stop{

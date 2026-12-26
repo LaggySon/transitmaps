@@ -420,6 +420,7 @@ const TransitMap = {
       this.showMapError(error)
       return
     }
+    this.fitFirstSize()
     rememberView(this.map, () => this.chosenView())
 
     this.map.on("error", (event) => {
@@ -809,6 +810,19 @@ const TransitMap = {
       const bottom = Math.min(top + PANEL_MAX_PX, frame.height - 8)
       if (x < right && y > top && y < bottom) this.map.panBy([x - (right + CLEAR_PX), 0], {duration: 0})
     }
+  },
+
+  // MapLibre follows the size of its box, but takes no notice of the first
+  // report. The strip about a lost connection goes just as the map is made, so
+  // without this look a slow start would leave the map short of its box.
+  fitFirstSize() {
+    const observer = new ResizeObserver(() => {
+      observer.disconnect()
+      const canvas = this.map.getCanvas()
+      const {clientWidth, clientHeight} = this.el
+      if (canvas.clientWidth !== clientWidth || canvas.clientHeight !== clientHeight) this.map.resize()
+    })
+    observer.observe(this.el)
   },
 
   // The view before a line or a run framed the map, to go back to once it is

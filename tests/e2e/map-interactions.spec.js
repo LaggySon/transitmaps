@@ -432,6 +432,33 @@ const inMap = (page, read, arg) =>
     [read.toString(), arg]
   )
 
+// The strip about a lost connection takes some of the map's room, and goes as
+// the map is made.
+test("the map fills its box after a slow connection", async ({page}) => {
+  let connect
+  const connected = new Promise((resolve) => (connect = resolve))
+  let tries = 0
+  await page.routeWebSocket(/\/live\/websocket/, async (socket) => {
+    tries += 1
+    if (tries === 1) return socket.close()
+    await connected
+    socket.connectToServer()
+  })
+  // What LiveView falls back on when the socket is slow.
+  await page.route(/\/live\/longpoll/, async (route) => {
+    await connected
+    await route.continue()
+  })
+  await page.reload()
+  await expect(page.locator("#connection-lost")).toBeVisible()
+
+  connect()
+  await expect(page.locator("#transit-map")).toHaveAttribute("data-map-ready", "true", {timeout: 60_000})
+  await expect(page.locator("#connection-lost")).toBeHidden()
+  const [map, box] = await inMap(page, (hook) => [hook.map.getCanvas().clientHeight, hook.el.clientHeight])
+  expect(map).toBe(box)
+})
+
 // An error while the style is on its way isn't the end of it: once the style
 // is there, nothing offers to load the map again over the one that works.
 test("the notice about the basemap goes once the basemap is there", async ({page}) => {

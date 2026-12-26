@@ -26,6 +26,7 @@ defmodule TransitmapsWeb.Router do
     get "/routes.geojson", GeoController, :routes
     get "/stops.geojson", GeoController, :stops
     get "/departures", DepartureController, :index
+    get "/line", LineController, :show
     get "/service", ServiceController, :show
     get "/service/path", ServiceController, :path
   end

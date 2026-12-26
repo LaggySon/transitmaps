@@ -810,6 +810,13 @@ body.playwright-visuals .tm-zoom-readout {
   max-width: 100%;
 }
 
+/* A line the map has no path for: the same chip, with nothing to press. */
+.tm-popup-lines span.ui-chip,
+.tm-popup-lines span.ui-chip:hover {
+  color: var(--muted-foreground);
+  border-color: var(--border);
+  cursor: default;
+}
 
 .tm-popup-empty {
   padding: var(--space-4);

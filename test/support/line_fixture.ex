@@ -17,8 +17,8 @@ defmodule Transitmaps.LineFixture do
   Imports feed `name` into `dir`. `routes` are `{short_name, color}`, and
   `trips` `{route short name, station numbers it calls at, in order}`, or with a
   third element the headsign it says, else its last station. With
-  `calendar: false` no trip
-  runs, so the feed has no timetable.
+  `calendar: false` no trip runs, so the feed has no timetable, and `:agency`
+  names another agency than "Tiny Rail".
   """
   def import!(dir, name, routes, trips, opts \\ []) do
     count = trips |> Enum.flat_map(&elem(&1, 1)) |> Enum.max()
@@ -56,7 +56,13 @@ defmodule Transitmaps.LineFixture do
     ]
 
     files = if Keyword.get(opts, :calendar, true), do: [@calendar | files], else: files
-    zip = GtfsFixture.write!(Path.join(dir, "#{name}.zip"), stops: stops, files: files)
+
+    zip =
+      GtfsFixture.write!(
+        Path.join(dir, "#{name}.zip"),
+        [stops: stops, files: files] ++ Keyword.take(opts, [:agency])
+      )
+
     {:ok, feed} = Importer.import_feed(name, zip, today: @today)
     feed
   end

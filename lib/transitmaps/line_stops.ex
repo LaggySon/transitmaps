@@ -21,12 +21,11 @@ defmodule Transitmaps.LineStops do
   alias Transitmaps.Repo
   alias Transitmaps.StationNames
 
-  # A line's stations read for their trips, the trips' destinations followed
-  # from each, and the routes answered with, at most.
-  @max_stations 40
+  # A line's stations read for their trips, the destinations followed from
+  # each, and the trips read to each of those, at most.
+  @max_stations 80
   @max_pairs 12
   @trips_per_pair 2
-  @max_routes 40
 
   @doc """
   The line of feed `feed_id` the map draws as `category`, `agency`, `name`
@@ -50,17 +49,18 @@ defmodule Transitmaps.LineStops do
   """
   def look_up(feed_id, %{category: category} = line) do
     with %Feed{} = feed <- Repo.get(Feed, feed_id),
-         routes = drawn_routes(feed),
-         [_ | _] = matching <- matching(routes, line) do
-      {drawn, group} = {elem(hd(matching), 0), Enum.flat_map(matching, &elem(&1, 1))}
+         routes = routes(feed),
+         {drawn, undrawn} = Enum.split_with(routes, & &1.drawn?),
+         [_ | _] = matching <- matching(drawn, line) do
+      {line, group} = {elem(hd(matching), 0), Enum.flat_map(matching, &elem(&1, 1))}
 
       {runs, stations, complete?} =
         if category in Timetable.categories(),
-          do: runs(feed, routes, drawn, group),
+          do: runs(feed, line, group, Identity.line_index(drawn), undrawn),
           else: {[], [], true}
 
       {:ok,
-       Map.merge(drawn, %{
+       Map.merge(line, %{
          routes: runs,
          stations: stations |> Enum.map(&station/1) |> Enum.sort_by(&{&1.name, &1.id})
        }), complete?}
@@ -71,10 +71,11 @@ defmodule Transitmaps.LineStops do
 
   # The geometry is megabytes and says nothing about which line a route is
   # part of, so it stays in the database.
-  defp drawn_routes(feed) do
+  defp routes(feed) do
     from(r in Route,
-      where: r.feed_id == ^feed.id and not is_nil(r.geometry),
-      select: map(r, [:route_id, :agency_name, :short_name, :long_name, :category, :color])
+      where: r.feed_id == ^feed.id,
+      select: map(r, [:route_id, :agency_name, :short_name, :long_name, :category, :color]),
+      select_merge: %{drawn?: not is_nil(r.geometry)}
     )
     |> Repo.all(timeout: :timer.minutes(1))
   end
@@ -87,9 +88,16 @@ defmodule Transitmaps.LineStops do
     end)
   end
 
-  defp runs(feed, routes, drawn, group) do
-    stations = line_stations(feed, Identity.line_index(routes), drawn)
-    route_ids = MapSet.new(group, & &1.route_id)
+  # `index` says which line a station's entry is part of. A route no track was
+  # found for is part of one as well: its trains stop at the line's stations.
+  defp runs(feed, line, group, index, undrawn) do
+    line = Map.delete(line, :long_name)
+    stations = line_stations(feed, index, line)
+
+    hidden =
+      Enum.filter(undrawn, &(Identity.drawn_line(index, Identity.station_entry(&1)) == line))
+
+    route_ids = MapSet.new(group ++ hidden, & &1.route_id)
 
     {found, rank, complete?} =
       if Tfl.feed?(feed) do
@@ -113,13 +121,19 @@ defmodule Transitmaps.LineStops do
     {runs, stations, complete?}
   end
 
-  # The line's stations: those with a stored entry that is part of it.
-  defp line_stations(feed, index, drawn) do
-    wanted = Map.delete(drawn, :long_name)
-
+  # The line's stations: those with a stored entry that is part of it. The
+  # entries are of its own agency and mode, which leaves out most of a
+  # country's stations before they are read.
+  defp line_stations(feed, index, line) do
     from(s in Stop,
       where: s.feed_id == ^feed.id,
-      where: fragment("? && ?", s.categories, ^Timetable.categories()),
+      where:
+        fragment(
+          "EXISTS (SELECT 1 FROM unnest(?) line WHERE line->>'category' = ? AND line->>'agency' IS NOT DISTINCT FROM ?)",
+          s.lines,
+          ^line.category,
+          ^line.agency
+        ),
       order_by: s.id,
       select: %{
         id: s.id,
@@ -131,11 +145,11 @@ defmodule Transitmaps.LineStops do
       }
     )
     |> Repo.all(timeout: :timer.minutes(1))
-    |> Enum.filter(fn stop -> Enum.any?(stop.lines, &on_line?(&1, index, wanted)) end)
+    |> Enum.filter(fn stop -> Enum.any?(stop.lines, &on_line?(&1, index, line)) end)
   end
 
   # Stored line entries are string-keyed (jsonb).
-  defp on_line?(stored, index, wanted) do
+  defp on_line?(stored, index, line) do
     entry = %{
       name: stored["name"],
       agency: stored["agency"],
@@ -143,7 +157,7 @@ defmodule Transitmaps.LineStops do
       color: stored["color"]
     }
 
-    Identity.drawn_line(index, entry) == wanted
+    Identity.drawn_line(index, entry) == line
   end
 
   # The stations the runs call at, by stop id: the line's own, and any other
@@ -171,7 +185,7 @@ defmodule Transitmaps.LineStops do
   defp timetable_runs(%{trip_buckets: nil}, _stations, _route_ids), do: []
 
   defp timetable_runs(feed, stations, route_ids) do
-    start = %{runs: [], covered: MapSet.new(), seen: MapSet.new(), buckets: %{}, read: 0}
+    start = %{runs: [], covered: MapSet.new(), buckets: %{}, read: 0}
 
     stations
     |> Enum.sort_by(&(-length(&1.lines)))
@@ -193,14 +207,13 @@ defmodule Transitmaps.LineStops do
         acc
 
       packed ->
-        picks = picks(Timetable.unpack(packed), route_ids, acc.seen)
+        picks = picks(Timetable.unpack(packed), route_ids)
         {runs, buckets} = Enum.map_reduce(picks, acc.buckets, &read_trip(&1, &2, feed))
         called = for {_count, ids} <- runs, id <- ids, into: MapSet.new([station.stop_id]), do: id
 
         %{
           runs: runs ++ acc.runs,
           covered: MapSet.union(acc.covered, called),
-          seen: Enum.into(picks, acc.seen, fn {_trip_id, _count, pair} -> pair end),
           buckets: buckets,
           read: acc.read + 1
         }
@@ -208,23 +221,22 @@ defmodule Transitmaps.LineStops do
   end
 
   # The trips to read from a station's timetable: for each route and
-  # destination not followed yet, the two that run on the most days.
-  defp picks(timetable, route_ids, seen) do
+  # destination, the two that run on the most days. Those read elsewhere to the
+  # same place went another way, as this station wasn't on them.
+  defp picks(timetable, route_ids) do
     timetable.trips
     |> Tuple.to_list()
     |> Enum.group_by(fn {_id, line, head, _days} ->
       {elem(timetable.lines, line).route_id, elem(timetable.destinations, head)}
     end)
-    |> Enum.filter(fn {{route_id, _head} = pair, _trips} ->
-      MapSet.member?(route_ids, route_id) and not MapSet.member?(seen, pair)
-    end)
+    |> Enum.filter(fn {{route_id, _head}, _trips} -> MapSet.member?(route_ids, route_id) end)
     |> Enum.sort_by(fn {pair, trips} -> {-length(trips), pair} end)
     |> Enum.take(@max_pairs)
-    |> Enum.flat_map(fn {pair, trips} ->
+    |> Enum.flat_map(fn {_pair, trips} ->
       trips
       |> Enum.sort_by(fn {_id, _line, _head, days} -> -days_run(days) end)
       |> Enum.take(@trips_per_pair)
-      |> Enum.map(fn {trip_id, _line, _head, _days} -> {trip_id, length(trips), pair} end)
+      |> Enum.map(fn {trip_id, _line, _head, _days} -> {trip_id, length(trips)} end)
     end)
   end
 
@@ -232,7 +244,7 @@ defmodule Transitmaps.LineStops do
 
   # Buckets stay unpacked for the length of the request: the trips of one
   # line often share them.
-  defp read_trip({trip_id, count, _pair}, buckets, feed) do
+  defp read_trip({trip_id, count}, buckets, feed) do
     number = Timetable.trip_bucket(trip_id, feed.trip_buckets)
 
     buckets =
@@ -324,7 +336,6 @@ defmodule Transitmaps.LineStops do
     end)
     |> elem(0)
     |> Enum.reverse()
-    |> Enum.take(@max_routes)
   end
 
   # Turned the way most of its trips run.

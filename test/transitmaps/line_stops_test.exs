@@ -3,8 +3,8 @@ defmodule Transitmaps.LineStopsTest do
 
   import Transitmaps.LineFixture, only: [line: 2]
 
-  alias Transitmaps.{LineFixture, LineStops}
-  alias Transitmaps.Gtfs.Importer
+  alias Transitmaps.{LineFixture, LineStops, Repo}
+  alias Transitmaps.Gtfs.{Importer, Route}
 
   @moduletag :tmp_dir
 
@@ -71,6 +71,35 @@ defmodule Transitmaps.LineStopsTest do
     assert {:ok, %{routes: [first, second]}} = LineStops.show(feed.id, line("T1", @red))
     assert {first.from, first.to, first.via} == {"Station 1", "Station 4", "Station 2"}
     assert {second.from, second.to, second.via} == {"Station 1", "Station 4", "Station 3"}
+  end
+
+  test "trains to one place by two ways are both followed", %{tmp_dir: dir} do
+    trips = [{"T1", [1, 2, 5]}, {"T1", [3, 4, 5]}]
+    feed = LineFixture.import!(dir, "ways", [{"T1", "FF0000"}], trips)
+
+    assert {:ok, %{routes: routes}} = LineStops.show(feed.id, line("T1", @red))
+
+    assert routes |> Enum.map(&names(&1.stops)) |> Enum.sort() ==
+             [numbered([1, 2, 5]), numbered([3, 4, 5])]
+  end
+
+  test "an operator's trains without a path are followed as well", %{tmp_dir: dir} do
+    avanti = "Avanti West Coast"
+    routes = [{"T1", "004354"}, {"T2", "004354"}]
+    trips = [{"T1", [1, 2, 3]}, {"T2", [3, 4, 5]}]
+    feed = LineFixture.import!(dir, "operator", routes, trips, agency: avanti)
+
+    Repo.update_all(from(r in Route, where: r.feed_id == ^feed.id and r.route_id == "T2"),
+      set: [geometry: nil]
+    )
+
+    assert {:ok, result} =
+             LineStops.show(feed.id, %{line(avanti, "#004354") | agency: avanti})
+
+    assert names(result.stations) == numbered(1..5)
+
+    assert Enum.map(result.routes, &names(&1.stops)) |> Enum.sort() ==
+             [numbered(1..3), numbered(3..5)]
   end
 
   test "without a timetable there are only the stations", %{tmp_dir: dir} do

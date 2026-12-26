@@ -48,6 +48,11 @@ defmodule Transitmaps.StationNames do
     "hauptbahnhof" => "hbf"
   }
 
+  # The reverse of `@aliases`: each form's spellings, itself among them.
+  @spellings @aliases
+             |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+             |> Map.new(fn {form, words} -> {form, [form | Enum.sort(words)]} end)
+
   # Words that don't tell one station from another.
   @generic MapSet.new(~w(
     station stations stn gare estacion estacio estacao stazione bahnhof bhf bf hbf stop halt
@@ -88,10 +93,10 @@ defmodule Transitmaps.StationNames do
   def words(name) when is_binary(name) do
     tokens =
       name
-      |> fold()
+      |> Search.fold()
       |> without_brackets()
       |> String.replace(@part, " ")
-      |> String.replace(~r/['’‘`´.]/u, "")
+      |> String.replace(".", "")
       |> String.replace(~r/^\s*s\s*\+\s*u\b/u, " ")
       |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
       |> Enum.map(&normalize_word/1)
@@ -106,11 +111,17 @@ defmodule Transitmaps.StationNames do
 
   def words(_name), do: []
 
+  @doc "The other ways of writing `word`, a folded one: \"st\" is \"street\" and \"saint\"."
+  def spellings(word) do
+    form = Map.get(@aliases, word, word)
+    Map.get(@spellings, form, [word]) -- [word]
+  end
+
   @doc "`words/1` without the name of the city, unless nothing else is left."
   def core(name), do: core(name, words(name))
 
   defp core(name, words) when is_binary(name) do
-    text = " " <> String.replace(fold(name), ~r/[^\p{L}\p{N}]+/u, " ") <> " "
+    text = " " <> String.replace(Search.fold(name), ~r/[^\p{L}\p{N}]+/u, " ") <> " "
 
     city_words =
       @cities
@@ -235,20 +246,6 @@ defmodule Transitmaps.StationNames do
     else
       name
     end
-  end
-
-  # Without case and accents, and the letters that carry no separate accent
-  # spelled the way other feeds spell them.
-  defp fold(name) do
-    name
-    |> Search.fold()
-    |> String.replace(["ß", "ø", "ł", "æ", "đ"], fn
-      "ß" -> "ss"
-      "ø" -> "o"
-      "ł" -> "l"
-      "æ" -> "ae"
-      "đ" -> "d"
-    end)
   end
 
   # A note in brackets ("(Berlin)") says where, not which; a name that is

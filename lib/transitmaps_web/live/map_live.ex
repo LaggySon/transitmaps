@@ -2,28 +2,25 @@ defmodule TransitmapsWeb.MapLive do
   use TransitmapsWeb, :live_view
 
   alias Transitmaps.Agencies
-  alias Transitmaps.Catalog
+  alias Transitmaps.Finder
   alias Transitmaps.Gtfs.RouteTypes
-  alias Transitmaps.Packages
-  alias Transitmaps.Search
-  alias Transitmaps.Stations
 
   @mode_groups [
     {"rail", "Rail",
      [
-       {"metro", "Metro", "Underground and subway"},
-       {"tram", "Tram", "Light rail and streetcar"},
-       {"rail", "National Rail", "Regional and commuter rail"},
-       {"intercity", "Intercity", "Long-distance and high-speed"}
+       {"metro", RouteTypes.label("metro"), "Underground and subway"},
+       {"tram", RouteTypes.label("tram"), "Light rail and streetcar"},
+       {"rail", RouteTypes.label("rail"), "Regional and commuter rail"},
+       {"intercity", RouteTypes.label("intercity"), "Long-distance and high-speed"}
      ]},
     {"road", "Road",
      [
-       {"bus", "Bus", "Local bus services"},
-       {"coach", "Coach", "Intercity road services"}
+       {"bus", RouteTypes.label("bus"), "Local bus services"},
+       {"coach", RouteTypes.label("coach"), "Intercity road services"}
      ]},
     {"water", "Water",
      [
-       {"ferry", "Ferry", "Passenger boat services"}
+       {"ferry", RouteTypes.label("ferry"), "Passenger boat services"}
      ]}
   ]
 
@@ -162,15 +159,21 @@ defmodule TransitmapsWeb.MapLive do
   end
 
   def handle_event("search-agencies", %{"agency" => %{"query" => query}}, socket) do
-    results = on_map_matches(socket.assigns.feeds, query) ++ Catalog.search(query)
-    package_ids = MapSet.new(Packages.search(query), & &1.id)
+    %{groups: groups} =
+      Finder.search(query, %{
+        view: nil,
+        feeds: socket.assigns.feeds,
+        packages: socket.assigns.packages
+      })
+
+    results = found(groups, :agency)
 
     {:noreply,
      socket
      |> assign(:agency_form, to_form(%{"query" => query}, as: :agency))
      |> assign(:results, results)
-     |> assign(:package_results, Enum.filter(socket.assigns.packages, &(&1.id in package_ids)))
-     |> assign(:station_results, Stations.search(query))
+     |> assign(:package_results, found(groups, :package))
+     |> assign(:station_results, found(groups, :station))
      |> update(:imports, &Map.merge(&1, Agencies.imports(Enum.map(results, fn r -> r.id end))))
      |> assign(:agency_error, nil)}
   end
@@ -336,16 +339,9 @@ defmodule TransitmapsWeb.MapLive do
     )
   end
 
-  # Hand-curated agencies aren't in the catalog, so search finds them among
-  # what is already on the map, shaped like catalog results.
-  defp on_map_matches(feeds, query) do
-    words = Search.words(query)
-
-    for feed <- feeds,
-        is_nil(feed.catalog_id),
-        Search.match?(words, Search.index([feed.label])) do
-      %{id: "on-map-#{feed.id}", label: feed.label, place: "On the map", feed_id: feed.id}
-    end
+  # What one kind of search result stands for, best first.
+  defp found(groups, kind) do
+    for %{kind: ^kind, results: results} <- groups, result <- results, do: result.entry
   end
 
   # Packs come grouped by region; the menu heads each group once.
@@ -918,15 +914,7 @@ defmodule TransitmapsWeb.MapLive do
   defp routes_label(count), do: "#{format_count(count)} routes"
 
   # "Metro · National Rail", in the menu's words for each mode.
-  defp modes_label(categories) do
-    labels =
-      for {_group, _label, modes} <- @mode_groups,
-          {cat, label, _} <- modes,
-          into: %{},
-          do: {cat, label}
-
-    Enum.map_join(categories, " · ", &Map.get(labels, &1, &1))
-  end
+  defp modes_label(categories), do: Enum.map_join(categories, " · ", &RouteTypes.label/1)
 
   defp searching?(form), do: form[:query].value not in [nil, ""]
 

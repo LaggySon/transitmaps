@@ -400,11 +400,15 @@ defmodule Transitmaps.Packages do
   def search(query) do
     words = Transitmaps.Search.words(query)
 
-    @packages
-    |> Enum.map(&{&1, Transitmaps.Search.index([&1.label, &1.place, &1.keywords])})
-    |> Enum.filter(fn {_package, index} -> Transitmaps.Search.match?(words, index) end)
-    |> Enum.sort_by(fn {_package, index} -> Transitmaps.Search.rank(words, index) end)
-    |> Enum.map(fn {package, _index} -> package end)
+    for(
+      package <- @packages,
+      index = Transitmaps.Search.index([package.label, package.place, package.keywords]),
+      score <- [Transitmaps.Search.score(words, index)],
+      score != nil,
+      do: {score, package}
+    )
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
 
   @doc "Catalog ids of every pack's members."

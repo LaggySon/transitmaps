@@ -30,6 +30,12 @@ defmodule Transitmaps.CatalogTest do
     refute "mdb-9101" in Enum.map(Catalog.feeds(), & &1.id), "live feeds aren't agencies to add"
   end
 
+  test "knows where an agency is when the catalog says" do
+    # The fixture catalog gives no boxes.
+    assert %{bounds: nil} = Catalog.get("mdb-437")
+    assert Catalog.covering([[-72.0, 42.0], [-70.0, 43.0]]) == []
+  end
+
   test "searches by any words of the name or place, name matches first" do
     assert [%{id: "mdb-437"}] = Catalog.search("mbta")
     assert [%{id: "mdb-437"}] = Catalog.search("boston transportation")

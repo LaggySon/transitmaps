@@ -77,10 +77,20 @@ three agencies name it is one.
   from zoom 10) in 1° cells: one train to Paris otherwise brings a whole
   national network along (`Transitmaps.Gtfs.Cells`). Data the view no
   longer needs is let go.
-- The search box also finds stations: `Transitmaps.Stations` keeps an
-  in-memory index of every rail, metro and tram station, one entry per
-  place, rebuilt when an agency lands and hourly. Picking one flies there
-  and opens its details.
+- The search box also finds stations: `Transitmaps.Stations` lists every
+  rail, metro and tram station, one entry per place, joined as the map joins
+  them. Picking one flies there and opens its details.
+- One search (`Transitmaps.Finder`) covers cities, stations, lines, agencies
+  and regional packs. It ignores case, accents and apostrophes, knows other
+  spellings ("Kings X", "42nd Street"), and offers close spellings when
+  nothing matches as typed. What matches equally well is ordered by how near
+  it is to what the map shows. The station and line lists are kept in memory,
+  rebuilt when an agency lands and hourly. The box doesn't list cities or
+  lines yet.
+- Cities (`Transitmaps.Cities`) are the places of 15,000 people or more in
+  `priv/cities.tsv.gz`; refresh it with
+  `mix cities.build cities15000.txt admin1CodesASCII.txt`. City names and
+  positions: GeoNames (geonames.org), CC BY 4.0.
 - The Mobility Database feed list (`feeds_v2.csv`) is downloaded at boot and
   daily, cached in `priv/gtfs_cache/catalog.csv`; a failed download keeps the
   previous copy. Feeds that are inactive, need an API key, are listed
@@ -283,6 +293,8 @@ per station (see Departures).
   and hourly (for imports run in a separate VM); a stale response keeps
   being served while it rebuilds in the background, one rebuild at a time
 - `Transitmaps.Catalog` — the Mobility Database feed catalog and agency search
+- `Transitmaps.Finder` — one search over `Cities`, `Stations`, `Lines`, the
+  catalog and the regional packs, with `Search` matching the words
 - `Transitmaps.Agencies` + `Agencies.Worker` — the feed index the map draws
   from, the on-demand download queue, progress broadcasts, weekly refresh,
   and retiring hand-curated copies

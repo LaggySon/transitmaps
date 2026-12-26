@@ -16,6 +16,7 @@ import {
   dayFormat,
   dayKey,
   zoneName,
+  utcOffset,
   serverNow,
   liveAgeHtml,
   tickLiveAge,
@@ -42,6 +43,8 @@ export class ServiceTimetable {
     this.placed = false
     // The stops opened to show their details, kept across refreshes.
     this.expanded = new Set()
+    // The stop picked on the map before the stops were loaded.
+    this.pendingStop = null
   }
 
   start() {
@@ -64,7 +67,10 @@ export class ServiceTimetable {
 
   // Opens the stop picked on the map, brings it into view and focuses it.
   selectStop({station, name}) {
-    const calls = this.result?.calls || []
+    const calls = this.result?.calls
+    this.pendingStop = calls ? null : {station, name}
+    if (!calls) return
+
     let index = calls.findIndex((call) => station != null && call.station === station)
     if (index < 0) index = calls.findIndex((call) => call.name === name)
     const button = this.panel.querySelector(`[data-service-call="${index}"]`)
@@ -179,6 +185,8 @@ export class ServiceTimetable {
     if (backFocused) this.panel.querySelector("[data-service-back]")?.focus({preventScroll: true})
     else if (focusedStation) this.panel.querySelector(`[data-service-station="${focusedStation}"]`)?.focus({preventScroll: true})
     else if (focusedCall) this.panel.querySelector(`[data-service-call="${focusedCall}"]`)?.focus({preventScroll: true})
+
+    if (this.pendingStop) this.selectStop(this.pendingStop)
   }
 
   headHtml() {
@@ -215,24 +223,28 @@ export class ServiceTimetable {
   // first stop it applies to, and the first zone above the first stop.
   zoneRows() {
     const {calls, timezone} = this.result
-    const now = serverNow(this.clockOffset)
-    const clockAt = (zone, at) => `${dayKey(zone).format(at)} ${clockFormat(zone).format(at)}`
-    const row = (zone, at, from) =>
+    const row = ({zone, at}, from) =>
       `<li class="tm-departures-day ui-label">` +
       escapeHtml(`${zone.split("/").pop().replace(/_/g, " ")} time${from} (${zoneName(zone, at)})`) +
       `</li>`
-    const zones = calls.map((call) => call.timezone || timezone)
-    const at = (index) => new Date((calls[index].scheduled ?? now) * 1000)
 
-    const rows = zones.map((zone, index) =>
-      index > 0 && clockAt(zone, at(index)) !== clockAt(zones[index - 1], at(index)) ? row(zone, at(index), " from here") : ""
+    // A stop without a time goes by the one before it.
+    let time = calls.find((call) => call.scheduled)?.scheduled ?? serverNow(this.clockOffset)
+    const clocks = calls.map((call) => {
+      time = call.scheduled ?? time
+      const [zone, at] = [call.timezone || timezone, new Date(time * 1000)]
+      return {zone, at, offset: utcOffset(zone, at)}
+    })
+
+    const rows = clocks.map((clock, index) =>
+      index > 0 && clock.offset !== clocks[index - 1].offset ? row(clock, " from here") : ""
     )
-    if (rows.some(Boolean)) rows[0] = row(zones[0], at(0), "")
+    if (rows.some(Boolean)) rows[0] = row(clocks[0], "")
     return rows
   }
 
   callsHtml() {
-    const {calls, timezone} = this.result
+    const {calls, timezone, live, turn_up: turnUp} = this.result
     const now = serverNow(this.clockOffset)
     const last = calls.length - 1
     const zoneRows = this.zoneRows()
@@ -240,13 +252,18 @@ export class ServiceTimetable {
     const rows = calls.map((call, index) => {
       const clock = clockFormat(call.timezone || timezone)
       const state = DEPARTURE_STATES[call.status] || DEPARTURE_STATES.scheduled
-      const shown = call.scheduled ? clock.format(new Date(call.scheduled * 1000)) : "—"
-      const context = {now, expected: call.time ? clock.format(new Date(call.time * 1000)) : "—"}
+      const format = (seconds) => (seconds ? clock.format(new Date(seconds * 1000)) : "—")
+      const context = {now, live: live === "live", expected: format(call.time)}
+      // As on the board, a turn-up train's times are when it will be there and
+      // any other's the timetable's.
+      const shown = turnUp ? context.expected : format(call.scheduled)
       const here = call.station != null && this.here.has(call.station)
       // A stop with no time can still be behind the train (a TfL run says so).
       const passed = call.status !== "cancelled" && (call.passed === true || (call.time != null && call.time + PASSED_AFTER_S < now))
-      // A wait is over once the train has been.
-      const word = passed && call.status === "live" ? "" : state.word(call, context)
+      // Once the train has been, its wait is over and a missing live time is
+      // no news.
+      const over = passed && (call.status === "live" || call.status === "scheduled")
+      const word = over ? "" : turnUp && call.status !== "live" ? state.wait(call, context) : state.word(call, context)
       const spoken = state.spoken?.(call, context)
 
       // A long stop shows when it arrives as well as when it leaves.

@@ -82,6 +82,32 @@ defmodule Transitmaps.DeparturesTest do
     {feed, Map.new(stops, &{&1.stop_id, &1.id})}
   end
 
+  # A feed of daily trains, T1, T2 and on, each given as its calls ({stop,
+  # time}), returning its stops' ids.
+  defp trains!(dir, type, trains) do
+    stop_times =
+      for {calls, train} <- Enum.with_index(trains, 1),
+          {{stop, time}, seq} <- Enum.with_index(calls, 1),
+          into: "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n",
+          do: "T#{train},#{time},#{time},#{stop},#{seq}\n"
+
+    trips =
+      for train <- 1..length(trains),
+          into: "route_id,service_id,trip_id,direction_id,shape_id\n",
+          do: "R1,S1,T#{train},0,SH1\n"
+
+    files = [
+      {"routes.txt",
+       "route_id,agency_id,route_short_name,route_long_name,route_type\n" <>
+         "R1,A1,T1,Tiny Line,#{type}\n"},
+      {"trips.txt", trips},
+      {"stop_times.txt", stop_times}
+    ]
+
+    {_feed, stops} = import_feed!(dir, "trains", "Tiny Rail", files, %{catalog_id: "mdb-9001"})
+    stops
+  end
+
   defp stub_trip_updates(updates) do
     entities =
       for {update, i} <- Enum.with_index(updates),
@@ -134,6 +160,30 @@ defmodule Transitmaps.DeparturesTest do
       after_train = ~U[2026-03-02 09:00:00Z] |> DateTime.to_unix()
       assert %{departures: [next]} = Departures.list([stops["ST1"]], now: after_train, limit: 1)
       assert next.time == ~U[2026-03-03 08:01:00Z] |> DateTime.to_unix()
+    end
+
+    test "lists a train that left its first station days ago", %{tmp_dir: dir} do
+      stops = trains!(dir, 2, [[{"ST1", "08:00:00"}, {"ST2", "56:05:00"}, {"ST3", "58:00:00"}]])
+
+      assert %{departures: [train | _]} = Departures.list([stops["ST2"]], now: @now)
+      assert train.time == ~U[2026-03-02 08:05:00Z] |> DateTime.to_unix()
+      assert train.service.date == "2026-02-28"
+    end
+
+    test "lists trains that arrive together once, and a slower one beside them", %{tmp_dir: dir} do
+      stops =
+        trains!(dir, 2, [
+          [{"ST1", "08:01:00"}, {"ST3", "09:10:00"}],
+          [{"ST2", "07:20:00"}, {"ST1", "08:01:00"}, {"ST3", "09:10:00"}],
+          [{"ST1", "08:01:00"}, {"ST3", "09:40:00"}]
+        ])
+
+      assert %{departures: [one, two, tomorrow]} =
+               Departures.list([stops["ST1"]], now: @now, limit: 3)
+
+      assert one.time == two.time
+      assert "T3" in [one.service.trip, two.service.trip]
+      assert tomorrow.time == one.time + 24 * 3600
     end
 
     test "follows the clocks: London's summer time is an hour ahead of UTC", %{tmp_dir: dir} do
@@ -315,6 +365,25 @@ defmodule Transitmaps.DeparturesTest do
     end
   end
 
+  test "the next train is listed first however late those before it run", %{tmp_dir: dir} do
+    trains = for minute <- 31..46, do: [{"ST1", "07:#{minute}:00"}, {"ST3", "08:30:00"}]
+    stops = trains!(dir, 1, trains)
+
+    stub_trip_updates(
+      for train <- 1..15 do
+        [
+          {1, encode([{1, "T#{train}"}, {3, "20260302"}])},
+          {2, encode([{1, 1}, {4, "ST1"}, {3, encode([{1, 1200}])}])}
+        ]
+      end
+    )
+
+    assert %{departures: [first | _], more: true} =
+             Departures.list([stops["ST1"]], now: @now, limit: 10)
+
+    assert first.service.trip == "T16"
+  end
+
   test "turn-up trains are listed when they will leave, others in timetable order",
        %{tmp_dir: dir} do
     metro =
@@ -436,7 +505,7 @@ defmodule Transitmaps.DeparturesTest do
     {again, _stops} = import_tiny!(dir)
 
     assert again.id == feed.id
-    assert %{timezone: "Europe/London", timetable_from: ~D[2026-02-28]} = Repo.get!(Feed, feed.id)
+    assert %{timezone: "Europe/London", timetable_from: ~D[2026-02-26]} = Repo.get!(Feed, feed.id)
 
     count = Repo.one(from d in "stop_departures", select: count())
     assert count == 2

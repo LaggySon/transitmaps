@@ -3,7 +3,7 @@ defmodule Transitmaps.Gtfs.Timetable do
   Each station's departures, read from a feed's `stop_times.txt` at import.
 
   A feed lists every trip it will ever run, often months of them, so only
-  trips running in the `@days` days from two days before the import are
+  trips running in the `@days` days from four days before the import are
   kept: weekly refreshes keep that window ahead of today. Each trip carries
   the days it runs as a bit mask counted from the window's first day (the
   feed's `timetable_from`).
@@ -38,6 +38,9 @@ defmodule Transitmaps.Gtfs.Timetable do
   # theirs out).
   @no_time 0xFFFFFFFF
 
+  # A station's packed departure: its time, trip, sequence, stop and platform.
+  @record_bytes 14
+
   # A call's flags: nobody boards there, nobody alights there.
   @no_pickup 1
   @no_drop_off 2
@@ -60,7 +63,8 @@ defmodule Transitmaps.Gtfs.Timetable do
   with it. `:today` sets the day the window is counted from (in tests).
   """
   def read(dir, routes, opts \\ []) do
-    from = Date.add(Keyword.get(opts, :today, Date.utc_today()), -2)
+    # Toronto's train to Vancouver is on its way for four days.
+    from = Date.add(Keyword.get(opts, :today, Date.utc_today()), -4)
 
     fn ->
       try do
@@ -569,6 +573,12 @@ defmodule Transitmaps.Gtfs.Timetable do
   end
 
   def departures(_timetable, _day), do: []
+
+  @doc "When the last departure in `packed` leaves, in the seconds of `departures/2`."
+  def latest(%{records: records}) do
+    <<time::24, _rest::binary>> = binary_part(records, byte_size(records), -@record_bytes)
+    time
+  end
 
   @doc "Unpacks a station's stored departures."
   def unpack(binary), do: :erlang.binary_to_term(binary, [:safe])

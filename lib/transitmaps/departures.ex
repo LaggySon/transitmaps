@@ -36,9 +36,9 @@ defmodule Transitmaps.Departures do
   # live times could have it running late.
   @late_window 3 * 3600
 
-  # A turn-up train due this soon by the timetable is read even when many are
-  # due before it, as live times could have it running early.
-  @early_window 15 * 60
+  # Turn-up trains due this soon by the timetable are all read, even when more
+  # than the board lists are due before them: those could all be running late.
+  @turn_up_window 60 * 60
 
   # How far apart two agencies' times for one train can be at its ends.
   @same_run 5 * 60
@@ -92,7 +92,7 @@ defmodule Transitmaps.Departures do
       |> Enum.flat_map(& &1.departures)
       |> drop_doubles()
       |> Enum.filter(&(&1.time >= now or (&1.status == "cancelled" and &1.scheduled >= now)))
-      |> Enum.map(&Map.put(&1, :turn_up, turn_up?(&1)))
+      |> Enum.map(&Map.put(&1, :turn_up, turn_up?(&1.line) or &1.scheduled == nil))
       # A timetabled train keeps its place and says how late it is; a turn-up
       # one is listed where it will leave.
       |> Enum.sort_by(
@@ -111,8 +111,8 @@ defmodule Transitmaps.Departures do
     }
   end
 
-  defp turn_up?(departure),
-    do: departure.line.category in @turn_up_categories or departure.scheduled == nil
+  @doc "Whether riders go by the wait for `line`'s trains, not by its timetable."
+  def turn_up?(line), do: line.category in @turn_up_categories
 
   defp load([]), do: []
 
@@ -255,32 +255,36 @@ defmodule Transitmaps.Departures do
   # Only the next `limit` still to come can be on the board, and the ones
   # already due that may be running late. A few spare cover early running and
   # two agencies listing one train. Turn-up trains are ordered by their live
-  # times, so any due soon is kept too.
+  # times, so all that are due soon are kept too.
   defp shortlist(departures, now, limit) do
     {due, to_come} = Enum.split_with(departures, &(&1.scheduled < now))
     {next, later} = to_come |> Enum.sort_by(& &1.scheduled) |> Enum.split(limit + 5)
 
     soon =
       Enum.filter(later, fn departure ->
-        departure.scheduled <= now + @early_window and turn_up?(departure)
+        departure.scheduled <= now + @turn_up_window and turn_up?(departure.line)
       end)
 
     due ++ next ++ soon
   end
 
   # The timetable's departures from `since`, today's and tomorrow's (and
-  # yesterday's past midnight), reading on up to a week ahead for a quiet
-  # station with fewer than `limit` to come.
+  # those of the days before that are still on their way), reading on up to a
+  # week ahead for a quiet station with fewer than `limit` to come.
   defp scheduled(feed, timetables, since, now, limit) do
     timezone = valid_timezone(feed.timezone)
     today = now |> DateTime.from_unix!() |> DateTime.shift_zone!(timezone) |> DateTime.to_date()
+
+    # Chicago's train to California calls at Reno two days after it left.
+    latest = timetables |> Enum.map(&Timetable.latest/1) |> Enum.max()
+    days_ago = max(1, div(latest + @late_window, 24 * 3600))
 
     soon =
       read_days(
         feed,
         timetables,
         timezone,
-        Date.range(Date.add(today, -1), Date.add(today, 1)),
+        Date.range(Date.add(today, -days_ago), Date.add(today, 1)),
         since
       )
 
@@ -432,8 +436,29 @@ defmodule Transitmaps.Departures do
            MapSet.member?(live_lines, String.downcase(departure.line.agency || "")))
     end)
     |> join_feeds()
-    |> Enum.uniq_by(&{&1.scheduled || &1.time, &1.line.name, &1.destination})
+    |> Enum.group_by(&{&1.scheduled || &1.time, &1.line.name, &1.destination})
+    |> Enum.flat_map(fn {_alike, departures} -> drop_repeats(departures) end)
     |> Enum.map(&Map.drop(&1, [:live?, :feed]))
+  end
+
+  # A line's trains to one place at one time are one train said twice, or two
+  # coupled from here on, unless they get there at different times: a fast
+  # train and a slow one can leave together.
+  defp drop_repeats([_departure] = departures), do: departures
+
+  defp drop_repeats(departures) do
+    Enum.reduce(departures, [], fn departure, kept ->
+      if Enum.any?(kept, &arrive_together?(&1, departure)),
+        do: kept,
+        else: [departure | kept]
+    end)
+  end
+
+  defp arrive_together?(a, b) do
+    case apart(a.service, b.service) do
+      {_starts, ends} -> ends <= @same_run
+      nil -> true
+    end
   end
 
   # Two agencies' feeds can each list one train under their own names for it
@@ -499,16 +524,22 @@ defmodule Transitmaps.Departures do
   # Amtrak's and NJ Transit's trains can leave Newark for New York in the
   # same minute, but only one train is at its first and at its last stop at
   # one time in both timetables, give or take the few minutes they differ by.
-  defp same_run?(%{} = a, %{} = b) do
-    with {start_a, end_a} <- Services.ends(a),
-         {start_b, end_b} <- Services.ends(b) do
-      abs(start_a - start_b) <= @same_run and abs(end_a - end_b) <= @same_run
-    else
+  defp same_run?(a, b) do
+    case apart(a, b) do
+      {starts, ends} -> starts <= @same_run and ends <= @same_run
       nil -> false
     end
   end
 
-  defp same_run?(_a, _b), do: false
+  # How far apart two runs start and how far apart they end, in seconds, or
+  # nil when one has no timetable.
+  defp apart(%{} = a, %{} = b) do
+    with {start_a, end_a} <- Services.ends(a),
+         {start_b, end_b} <- Services.ends(b),
+         do: {abs(start_a - start_b), abs(end_a - end_b)}
+  end
+
+  defp apart(_a, _b), do: nil
 
   defp join(kept, departure) do
     %{

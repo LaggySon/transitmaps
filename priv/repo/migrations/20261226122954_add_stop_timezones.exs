@@ -12,9 +12,12 @@ defmodule Transitmaps.Repo.Migrations.AddStopTimezones do
 
     # The agencies whose trains cross zones are imported again to learn them:
     # Eurostar, Amtrak, VIA Rail Canada and the Netherlands. The rest pick
-    # theirs up with their weekly refresh.
+    # theirs up with their weekly refresh. They are marked as under way, not as
+    # queued: the release before this one still runs while migrations do, and
+    # would import a queued agency without its zones. This one queues what it
+    # finds under way when it starts.
     repo().query!(
-      "UPDATE feed_imports SET status = 'queued', updated_at = now() " <>
+      "UPDATE feed_imports SET status = 'importing', updated_at = now() " <>
         "WHERE status = 'ready' " <>
         "AND catalog_id IN ('tdg-82199', 'mdb-11', 'mdb-735', 'mdb-1077')"
     )

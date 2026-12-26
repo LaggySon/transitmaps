@@ -61,10 +61,12 @@ defmodule Transitmaps.Realtime.CacheTest do
   end
 
   test "finds a subway train by its trip id's tail, on or off its planned path" do
-    assert subway_trains(
-             ~w(000600_1..S03R 041100_Q..S16X008 040500_Q..S 142950_FS.N 099900_7..N),
-             ~w(A-1_000600_1..S03R A-1_041100_Q..S16R A-1_040500_Q..S16R A-1_142950_FS.N01R A-1_050000_Q..S16R)
-           ) == %{
+    live = ~w(000600_1..S03R 041100_Q..S16X008 040500_Q..S 142950_FS.N 099900_7..N)
+
+    timetable =
+      ~w(A-1_000600_1..S03R A-1_041100_Q..S16R A-1_040500_Q..S16R A-1_142950_FS.N01R A-1_050000_Q..S16R)
+
+    assert subway_trains(live, timetable) == %{
              "A-1_000600_1..S03R" => "000600_1..S03R",
              "A-1_041100_Q..S16R" => "041100_Q..S16X008",
              "A-1_040500_Q..S16R" => "040500_Q..S",
@@ -73,12 +75,18 @@ defmodule Transitmaps.Realtime.CacheTest do
   end
 
   test "a subway train never takes the live times of one that starts alike" do
-    # The first runs as planned, so it is only its own trip's. The other two
-    # can't be told apart.
-    live = ~w(044250_N..N72R 050000_5..N01X001 050000_5..N02X001)
+    # The path's number tells the D trains apart. Which of the two 5 trains a
+    # live one without a path is can't be told.
+    live = ~w(044250_N..N72R 046850_D..N08X009 050000_5..N)
 
-    assert subway_trains(live, ~w(A-1_044250_N..N72R A-1_044250_N..N33R A-1_050000_5..N75R)) ==
-             %{"A-1_044250_N..N72R" => "044250_N..N72R"}
+    timetable =
+      ~w(A-1_044250_N..N72R A-1_044250_N..N33R A-1_046850_D..N07R A-1_046850_D..N08R) ++
+        ~w(A-1_050000_5..N01R A-1_050000_5..N75R)
+
+    assert subway_trains(live, timetable) == %{
+             "A-1_044250_N..N72R" => "044250_N..N72R",
+             "A-1_046850_D..N08R" => "046850_D..N08X009"
+           }
   end
 
   # The live train each timetable trip is given.

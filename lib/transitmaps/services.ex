@@ -24,8 +24,8 @@ defmodule Transitmaps.Services do
 
   @doc """
   The run of trip `trip` of feed `feed` on service day `date`, as
-  `{:ok, %{line, destination, date, timezone, live, updated_at, cancelled,
-  calls}}`, or `{:error, :not_found}`.
+  `{:ok, %{line, turn_up, destination, date, timezone, live, updated_at,
+  cancelled, calls}}`, or `{:error, :not_found}`.
 
   `seq` and `at` (Unix), when given, say when the trip leaves its stop
   `seq`, which picks the run of a trip run at a frequency.
@@ -195,6 +195,7 @@ defmodule Transitmaps.Services do
 
     %{
       line: Departures.present_line(trip.line),
+      turn_up: Departures.turn_up?(trip.line),
       destination: StationNames.display(trip.headsign || List.last(calls)[:name]),
       date: Date.to_iso8601(date),
       timezone: List.first(calls)[:timezone] || timezone,

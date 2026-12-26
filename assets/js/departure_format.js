@@ -51,6 +51,10 @@ export const dayKey = (timeZone) => new Intl.DateTimeFormat("en-CA", {timeZone, 
 export const zoneName = (timeZone, at = new Date()) =>
   new Intl.DateTimeFormat(undefined, {timeZone, timeZoneName: "short"}).formatToParts(at).find((part) => part.type === "timeZoneName")?.value
 
+// How far the zone's clock is from UTC, "GMT-04:00".
+export const utcOffset = (timeZone, at) =>
+  new Intl.DateTimeFormat("en", {timeZone, timeZoneName: "longOffset"}).formatToParts(at).find((part) => part.type === "timeZoneName")?.value
+
 export const viewerZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
 // The time (Unix) by the server's clock, `offset` seconds ahead of the

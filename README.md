@@ -124,7 +124,7 @@ two agencies' timetables both list is shown once.
 - **Timetables** are read at import (`Transitmaps.Gtfs.Timetable`) for
   metro, tram, rail, intercity and ferry stations, not bus stops, whose
   timetables would outweigh everything else. Only trips running in the 64
-  days from two days before the import are kept, which weekly refreshes
+  days from four days before the import are kept, which weekly refreshes
   keep ahead of today. Each station's departures are one compressed row in
   `stop_departures` (Great Britain's 2,600 stations take about 34 MB).
   Every time is shown in its own station's local time (`stop_timezone`,

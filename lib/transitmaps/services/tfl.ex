@@ -52,6 +52,7 @@ defmodule Transitmaps.Services.Tfl do
       {:ok,
        %{
          line: line(route),
+         turn_up: true,
          destination: List.last(calls).name,
          date: Date.to_iso8601(date),
          timezone: @timezone,

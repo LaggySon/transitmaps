@@ -855,7 +855,7 @@ const TransitMap = {
   },
 
   // One handler for every click or tap on the map. It looks for a station (its
-  // marker, then its name), then a line, then a place within a thumb's reach of
+  // marker or its name), then a line, then a place within a thumb's reach of
   // the point (a station marker is a few pixels wide) and opens the nearest; a
   // click on nothing closes what is open. While a train's run is picked out,
   // its own stops and track come first.
@@ -873,25 +873,35 @@ const TransitMap = {
         })
         .sort((a, b) => a.distance - b.distance)[0]?.feature
 
-    const within = (ids) => this.map.queryRenderedFeatures(box, {layers: shown(ids)})
+    // A station's marker, else its name, right under the point; else within
+    // reach. A tap on one station's name is not the marker's beside it.
+    const station = (markers, names) => {
+      for (const area of [[x, y], box]) {
+        for (const ids of [markers, names]) {
+          const hit = nearest(this.map.queryRenderedFeatures(area, {layers: shown(ids)}))
+          if (hit) return hit
+        }
+      }
+    }
 
     if (this.departureBoard?.serviceView && this.focus?.stops) {
-      const stop = nearest(within([FOCUS_STOPS_ID, FOCUS_STOP_LABELS_ID]))
+      const stop = station([FOCUS_STOPS_ID], [FOCUS_STOP_LABELS_ID])
       if (stop) {
         this.selectRunStop(stop.properties)
         return
       }
       // The picked out track keeps things as they are.
-      if (within([FOCUS_LINE_ID, FOCUS_CASING_ID]).length > 0) return
+      if (this.map.queryRenderedFeatures(box, {layers: shown([FOCUS_LINE_ID, FOCUS_CASING_ID])}).length > 0) return
     }
 
-    const station =
-      nearest(within(MODE_ORDER.map((cat) => layerIds(cat).stops))) ||
-      nearest(within(MODE_ORDER.map((cat) => layerIds(cat).labels))) ||
-      this.focusedLineStation(nearest(within([FOCUS_STOP_LABELS_ID])))
-    if (station) {
-      const [lng, lat] = station.geometry.coordinates
-      this.openStationPopup({lng, lat}, station.properties)
+    const hit = station(
+      MODE_ORDER.map((cat) => layerIds(cat).stops),
+      [...MODE_ORDER.map((cat) => layerIds(cat).labels), FOCUS_STOP_LABELS_ID]
+    )
+    const picked = hit?.layer.id === FOCUS_STOP_LABELS_ID ? this.focusedLineStation(hit) : hit
+    if (picked) {
+      const [lng, lat] = picked.geometry.coordinates
+      this.openStationPopup({lng, lat}, picked.properties)
       return
     }
 

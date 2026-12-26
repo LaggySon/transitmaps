@@ -40,9 +40,8 @@ defmodule Transitmaps.Realtime do
 
   # Agencies whose live trip ids are the tail of the timetable's: the NYC
   # Subway's timetable says "AFA25GEN-1092-Weekday-00_000600_1..S03R" for
-  # the train its live feed calls "000600_1..S03R". A train off its planned
-  # path ("041100_Q..S16X008" for "041100_Q..S16R") or giving none
-  # ("041100_Q..S") is found by what comes before the path.
+  # the train its live feed calls "000600_1..S03R". Off its planned path that
+  # is "000600_1..S03X008", and before its path is set, "000600_1..S".
   @trip_id_tails ~w(mdb-516)
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -162,46 +161,38 @@ defmodule Transitmaps.Realtime do
   # Each trip's updates (one per day it runs, in a feed that files several),
   # read from the binary they were indexed as.
   defp pick(feed, trip_ids, lookup) do
-    tails? = Agencies.catalog_id(feed) in @trip_id_tails
+    trip_ids = Enum.uniq(trip_ids)
 
-    trip_ids
-    |> Enum.uniq()
-    |> Enum.reduce(%{}, fn trip_id, acc ->
-      case if(tails?, do: by_tail(trip_id, lookup), else: lookup.(trip_id)) do
-        [] ->
-          acc
+    find =
+      if Agencies.catalog_id(feed) in @trip_id_tails,
+        do: by_tail(trip_ids, lookup),
+        else: lookup
 
-        found ->
-          Map.put(
-            acc,
-            trip_id,
-            Enum.map(found, fn {_start_date, update} -> GtfsRt.trip_update(update) end)
-          )
-      end
-    end)
-  end
-
-  defp by_tail(trip_id, lookup) do
-    tail = trip_id |> String.split("_", parts: 2) |> List.last()
-
-    with [] <- lookup.(tail) do
-      found = lookup.(without_path(tail))
-      # Two trains of one day that start alike can't be told apart.
-      if found == Enum.uniq_by(found, &elem(&1, 0)), do: found, else: []
+    for trip_id <- trip_ids, [_ | _] = found <- [find.(trip_id)], into: %{} do
+      {trip_id, Enum.map(found, fn {_start_date, update} -> GtfsRt.trip_update(update) end)}
     end
   end
 
-  # "041100_Q..S16R" as {"041100_Q", "S"}: when the train starts, its line and
-  # its direction. Nil for an id of another make.
-  defp without_path(trip_id) do
-    with [start, rest] <- :binary.split(trip_id, "."),
-         <<direction::binary-size(1), _path::binary>> when direction in ["N", "S"] <-
-           String.trim_leading(rest, ".") do
-      {start, direction}
-    else
-      _ -> nil
+  # The lookup for ids of which the live ones are the tail. A train whose path
+  # isn't set goes by when it starts, its line and its direction. Where two of
+  # the timetable's trips share those, it is given to neither.
+  defp by_tail(trip_ids, lookup) do
+    alike = Enum.frequencies_by(trip_ids, &(&1 |> tail() |> without_path()))
+
+    fn trip_id ->
+      tail = tail(trip_id)
+      start = without_path(tail)
+
+      with [] <- lookup.(tail),
+           [] <- lookup.({:planned, tail}),
+           do: if(alike[start] == 1, do: lookup.(start), else: [])
     end
   end
+
+  defp tail(trip_id), do: trip_id |> String.split("_", parts: 2) |> List.last()
+
+  # "000600_1..S03R" as "000600_1..S".
+  defp without_path(tail), do: binary_part(tail, 0, max(byte_size(tail) - 3, 0))
 
   # Every URL an agency publishes (the NYC Subway splits its lines across
   # eight), as one index. One failing doesn't hide the others.
@@ -228,7 +219,7 @@ defmodule Transitmaps.Realtime do
 
     case Req.get(url, options) do
       {:ok, %{status: 200, body: body}} when is_binary(body) ->
-        {:ok, body |> GtfsRt.index() |> Enum.flat_map(&also_without_path/1)}
+        {:ok, body |> GtfsRt.index() |> Enum.flat_map(&also_as_planned/1)}
 
       other ->
         Logger.info(
@@ -243,14 +234,19 @@ defmodule Transitmaps.Realtime do
       :error
   end
 
-  # A planned path ends in "R": that train is its own timetable trip and no
-  # other's.
-  defp also_without_path({trip_id, start_date, update} = entry) do
-    key = without_path(trip_id)
+  # "000600_1..S03X008" is the timetable's "000600_1..S03R" on another path. It
+  # is filed under that apart, as another agency's ids can look alike and mean
+  # something else.
+  defp also_as_planned({trip_id, start_date, update} = entry) do
+    size = byte_size(trip_id) - 4
 
-    if key == nil or String.ends_with?(trip_id, "R"),
-      do: [entry],
-      else: [entry, {key, start_date, update}]
+    case trip_id do
+      <<start::binary-size(size), "X", _path::binary>> ->
+        [entry, {{:planned, start <> "R"}, start_date, update}]
+
+      _ ->
+        [entry]
+    end
   end
 
   # Some listed URLs carry a public token; logs don't need it.

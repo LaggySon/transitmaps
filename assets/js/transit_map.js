@@ -501,7 +501,10 @@ const TransitMap = {
     // A line picked in the search: the map on it, and its details once it is
     // drawn (see openPendingLine).
     this.handleEvent("show-line", (line) => this.showLine(line))
+    // A city or an agency's area: what was open elsewhere is closed.
     this.handleEvent("fly-to", ({bounds}) => {
+      this.closePanel()
+      this.writeAddress("push")
       this.forgetView()
       this.map.fitBounds(bounds, {padding: this.mapPadding(), duration: 0})
     })
@@ -1363,6 +1366,9 @@ const TransitMap = {
         this.pushEvent("line-bounds", {category, agency, name, color}, ({bounds}) => {
           if (bounds && !this.current) this.showLine({category, agency, name, color, bounds})
         })
+      } else {
+        this.current = null
+        this.writeAddress("replace")
       }
       return
     }
@@ -2515,6 +2521,7 @@ const TransitMap = {
         this.hideMapNotice()
         const lngLat = [coords.longitude, coords.latitude]
 
+        this.forgetView()
         if (!this.userMarker) {
           const marker = document.createElement("div")
           marker.className = "user-location-dot"

@@ -710,6 +710,22 @@ test("a reload shows an open train again", async ({page}) => {
   await expect(page).not.toHaveURL(/train=/)
 })
 
+// A city is somewhere else: the station left behind closes, and Back opens it
+// again where it was.
+test("a city picked in the search closes the station that was open", async ({page}) => {
+  await openCentralStation(page)
+  const before = await view(page)
+  await page.locator("#search-input").fill("reykjavik")
+  await page.locator("#search-options [id^=result-city]").first().click()
+  await expect(panel(page)).toBeHidden()
+  await expect(page).not.toHaveURL(/station=/)
+  expect((await view(page)).lat).toBeGreaterThan(60)
+
+  await page.goBack()
+  await expect(panel(page).locator(".tm-departure")).toHaveCount(3)
+  await expectView(page, before)
+})
+
 test("closing a train returns to the view before it", async ({page}) => {
   await openCentralStation(page)
   const before = await view(page)

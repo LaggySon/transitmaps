@@ -771,8 +771,8 @@ defmodule TransitmapsWeb.MapLive do
 
   defp known_name(%{"station" => station}) when is_binary(station) do
     with [lat, lng, name] <- String.split(station, ",", parts: 3),
-         {lat, ""} <- Float.parse(lat),
-         {lng, ""} <- Float.parse(lng) do
+         {lat, ""} when abs(lat) <= 90 <- Float.parse(lat),
+         {lng, ""} when abs(lng) <= 180 <- Float.parse(lng) do
       wanted = String.downcase(name)
       {kx, ky} = Geometry.km_scale([lng, lat])
 

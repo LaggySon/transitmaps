@@ -339,6 +339,8 @@ defmodule TransitmapsWeb.MapLiveTest do
             # A real name, a long way from where it is.
             [station: "48.85000,2.35000,Station 2"],
             [station: "nonsense"],
+            # Numbers no place has.
+            [station: "51.52000,1.0e200,Station 2"],
             [line: "rail~Nobody~Made up~#000000"]
           ] do
         assert title(conn, params) == default

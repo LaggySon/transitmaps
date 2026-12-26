@@ -84,8 +84,11 @@ defmodule Transitmaps.StationNamesTest do
 
     test "writes a name in capitals in title case" do
       assert StationNames.display("NEWARK PENN STATION") == "Newark Penn Station"
+      assert StationNames.display("GLEN ROCK MAIN LINE") == "Glen Rock Main Line"
+      assert StationNames.display("KÖLN HBF") == "Köln Hbf"
       # Too short to be a name in capitals: an abbreviation.
       assert StationNames.display("EWR") == "EWR"
+      assert StationNames.display("UMBC") == "UMBC"
     end
   end
 

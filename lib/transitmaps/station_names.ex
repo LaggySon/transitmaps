@@ -220,10 +220,11 @@ defmodule Transitmaps.StationNames do
     end
   end
 
-  # A name written all in capitals, with a word long enough that it isn't
-  # an abbreviation.
+  # A name written all in capitals: one word or more too long to be an
+  # abbreviation ("NEWARK", "GLEN ROCK").
   defp title_case_shouting(name) do
-    if Regex.match?(~r/\p{Lu}{5}/u, name) and not Regex.match?(~r/\p{Ll}/u, name) do
+    if Regex.match?(~r/\p{Lu}{5}|\p{Lu}{4}\P{L}+\p{Lu}{2}|\p{Lu}{2}\P{L}+\p{Lu}{4}/u, name) and
+         not Regex.match?(~r/\p{Ll}/u, name) do
       name
       |> String.downcase()
       |> then(

@@ -7,6 +7,24 @@
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="See every train, metro, tram and ferry line on one map, with live departures for its stations."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Transit Maps" />
+    <meta property="og:title" content={assigns[:page_title] || "Transit Maps"} />
+    <meta
+      property="og:description"
+      content="See every train, metro, tram and ferry line on one map, with live departures for its stations."
+    />
+    <meta property="og:url" content={url(~p"/")} />
+    <meta property="og:image" content={url(~p"/images/share.jpg")} />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="London's railway lines on Transit Maps" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href={~p"/favicon.ico"} sizes="48x48" />
     <link rel="icon" href={~p"/favicon.svg"} type="image/svg+xml" />
     <link rel="apple-touch-icon" href={~p"/apple-touch-icon.png"} />

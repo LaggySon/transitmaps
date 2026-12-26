@@ -58,7 +58,7 @@ defmodule Transitmaps.Gtfs do
     # response, so it may take longer than a request's usual 15 seconds.
     |> Repo.all(timeout: :timer.minutes(1))
     |> Display.drawn_lines()
-    |> Enum.map(&line_feature(&1, detail))
+    |> Enum.map(&line_feature(&1, feed_id, detail))
     |> feature_collection()
   end
 
@@ -384,7 +384,7 @@ defmodule Transitmaps.Gtfs do
     |> length()
   end
 
-  defp line_feature(line, detail) do
+  defp line_feature(line, feed_id, detail) do
     %{
       type: "Feature",
       geometry: line_geometry(line.geometry, detail),
@@ -393,6 +393,8 @@ defmodule Transitmaps.Gtfs do
         long_name: line.long_name,
         agency: line.agency,
         category: line.category,
+        # The agency's feed, so the map can say what its rail is called.
+        feed: feed_id,
         color: line.color,
         text_color: line.text_color,
         # Bright lines (yellows) get a dark outline on the map.

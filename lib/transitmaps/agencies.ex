@@ -85,6 +85,7 @@ defmodule Transitmaps.Agencies do
     |> Enum.map(fn feed ->
       %{
         id: feed.id,
+        name: feed.name,
         label: feed.label || feed.name,
         catalog_id: feed.catalog_id,
         bounds: [[feed.min_lon, feed.min_lat], [feed.max_lon, feed.max_lat]],
@@ -92,6 +93,13 @@ defmodule Transitmaps.Agencies do
       }
     end)
   end
+
+  @doc """
+  Whether `feed` (from `list_feeds/0`) is the hand-curated National Rail
+  feed. Its rail is "National Rail"; other rail is regional.
+  """
+  def national_rail?(%{name: name}), do: name == "gb-rail"
+  def national_rail?(_feed), do: false
 
   @doc "Import records for `catalog_ids`, keyed by catalog id."
   def imports(catalog_ids) do

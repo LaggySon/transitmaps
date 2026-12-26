@@ -22,7 +22,7 @@ defmodule Transitmaps.Gtfs.GeoJsonStore do
   alias Transitmaps.Gtfs.GeoJsonResponse
   alias Transitmaps.Repo
 
-  @format 3
+  @format 4
   @keep_days 14
 
   @doc """

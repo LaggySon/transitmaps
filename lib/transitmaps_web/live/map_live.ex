@@ -1,7 +1,7 @@
 defmodule TransitmapsWeb.MapLive do
   use TransitmapsWeb, :live_view
 
-  alias Transitmaps.{Agencies, Catalog, Cities, Finder, Lines}
+  alias Transitmaps.{Agencies, Catalog, Cities, Finder, Geometry, Lines}
   alias Transitmaps.Gtfs.RouteTypes
 
   @mode_groups [
@@ -80,15 +80,14 @@ defmodule TransitmapsWeb.MapLive do
         do: %{},
         else: Agencies.imports(Enum.flat_map(packages, & &1.catalog_ids))
 
+    filters = filter_params(params)
+
     {:ok,
      socket
-     |> assign(:page_title, "Transit Maps")
+     |> assign_title(params)
      |> assign(:visual_test?, visual_test?)
      |> assign(:menu_open?, false)
-     |> assign(:enabled, list_param(params["modes"], @mode_ids, @default_enabled))
-     |> assign(:details, list_param(params["details"], @details, @default_details))
-     |> assign(:places, list_param(params["places"], @place_ids, @place_ids))
-     |> assign(:hidden, id_param(params["hide"]))
+     |> assign(filters)
      |> assign(:search_form, search_form(""))
      |> assign(:search_open?, false)
      |> assign(:results, %{groups: [], close?: false})
@@ -106,7 +105,33 @@ defmodule TransitmapsWeb.MapLive do
      |> assign_feeds(feeds, [])}
   end
 
+  # LiveView calls this on Back and Forward; the map reads the address itself.
   @impl true
+  def handle_params(_params, _uri, socket), do: {:noreply, socket}
+
+  # The filters of an address gone back to, or the ones this map has after a
+  # reconnect. Where they differ, the map hears of it as from the switches, and
+  # the address, which already says so, isn't written.
+  @impl true
+  def handle_event("restore-filters", %{"query" => query}, socket) when is_binary(query) do
+    filters = query |> String.trim_leading("?") |> URI.decode_query() |> filter_params()
+
+    socket =
+      Enum.reduce(filters, socket, fn {key, value}, socket ->
+        if socket.assigns[key] == value,
+          do: socket,
+          else: socket |> assign(key, value) |> tell_map(key, value)
+      end)
+
+    {:noreply, socket}
+  end
+
+  # Where a line named by the address is, when the map doesn't have it in view.
+  def handle_event("line-bounds", line, socket) do
+    found = find_line(line["category"], line["name"], line)
+    {:reply, %{bounds: found && Lines.bounds(found)}, socket}
+  end
+
   def handle_event("toggle", %{"cat" => cat}, socket) when is_binary(cat) do
     enabled = toggle_member(socket.assigns.enabled, cat)
     {:noreply, put_enabled(socket, enabled)}
@@ -661,6 +686,80 @@ defmodule TransitmapsWeb.MapLive do
     Enum.map_join(params ++ hidden, "&", fn {key, value} -> "#{key}=#{value}" end)
   end
 
+  # What the menu's switches are set to, as the address says.
+  defp filter_params(params) do
+    %{
+      enabled: list_param(params["modes"], @mode_ids, @default_enabled),
+      details: list_param(params["details"], @details, @default_details),
+      places: list_param(params["places"], @place_ids, @place_ids),
+      hidden: id_param(params["hide"])
+    }
+  end
+
+  defp tell_map(socket, :enabled, set),
+    do: push_event(socket, "categories-changed", %{enabled: MapSet.to_list(set)})
+
+  defp tell_map(socket, :details, set),
+    do: push_event(socket, "details-changed", %{enabled: MapSet.to_list(set)})
+
+  defp tell_map(socket, :places, set),
+    do: push_event(socket, "places-changed", %{enabled: MapSet.to_list(set)})
+
+  defp tell_map(socket, :hidden, set),
+    do: push_event(socket, "agencies-hidden", %{hidden: MapSet.to_list(set)})
+
+  # The first render's title, so a shared link says what it opens. The address
+  # can say anything, so only a name the search knows is printed, as it knows
+  # it: a station within a kilometre, or a line.
+  defp assign_title(socket, params) do
+    case known_name(params) do
+      nil ->
+        assign(socket, :page_title, "Transit Maps")
+
+      name ->
+        socket |> assign(:page_title, name) |> assign(:title_suffix, " · Transit Maps")
+    end
+  end
+
+  defp known_name(%{"station" => station}) when is_binary(station) do
+    with [lat, lng, name] <- String.split(station, ",", parts: 3),
+         {lat, ""} <- Float.parse(lat),
+         {lng, ""} <- Float.parse(lng) do
+      wanted = String.downcase(name)
+      {kx, ky} = Geometry.km_scale([lng, lat])
+
+      Enum.find_value(Finder.stations(), fn entry ->
+        near? = :math.sqrt(((entry.lon - lng) * kx) ** 2 + ((entry.lat - lat) * ky) ** 2) <= 1
+
+        near? && Enum.find([entry.name, entry.stop_name], &(String.downcase(&1) == wanted))
+      end)
+    else
+      _ -> nil
+    end
+  end
+
+  defp known_name(%{"line" => line}) when is_binary(line) do
+    with [category, agency, name, color] <- String.split(line, "~"),
+         %{name: known} <- find_line(category, name, %{"agency" => agency, "color" => color}) do
+      known
+    else
+      _ -> nil
+    end
+  end
+
+  defp known_name(_params), do: nil
+
+  # A line of that mode and name: of several, the one of the same agency and
+  # colour.
+  defp find_line(category, name, line) do
+    Finder.lines()
+    |> Enum.filter(&(&1.category == category and &1.name == name))
+    |> Enum.min_by(
+      &{(&1.agency || "") != (line["agency"] || ""), &1.color != line["color"]},
+      fn -> nil end
+    )
+  end
+
   # A comma-separated list from the URL, keeping only the ids it may name.
   # No parameter means the defaults; an empty one means none.
   defp list_param(nil, _allowed, default), do: MapSet.new(default)
@@ -701,7 +800,7 @@ defmodule TransitmapsWeb.MapLive do
   # class so approved screenshots record the zoom they were taken at.
   defp zoom_readout?, do: @visual_testing
 
-  # The hook names each group in the place popup and paints its pin, so the
+  # The hook names each group in the place panel and paints its pin, so the
   # catalogue travels to the client rather than being restated in JavaScript.
   defp place_catalog do
     for {id, label} <- @place_groups, do: %{id: id, label: label}
@@ -744,7 +843,13 @@ defmodule TransitmapsWeb.MapLive do
           phx-hook="TransitMap"
           phx-update="ignore"
           phx-mounted={
-            JS.ignore_attributes(["class", "data-map-*", "data-transit-ready", "data-drawn-lines"])
+            JS.ignore_attributes([
+              "class",
+              "data-map-*",
+              "data-focus*",
+              "data-transit-ready",
+              "data-drawn-lines"
+            ])
           }
           data-enabled={Jason.encode!(MapSet.to_list(@enabled))}
           data-details={Jason.encode!(MapSet.to_list(@details))}
@@ -772,7 +877,13 @@ defmodule TransitmapsWeb.MapLive do
               </div>
             </div>
           </div>
-          <section data-map-detail class="tm-detail" aria-label="Details" hidden>
+          <section
+            data-map-detail
+            class="tm-detail"
+            role="region"
+            aria-labelledby="map-detail-title"
+            hidden
+          >
             <button
               type="button"
               data-map-detail-close
@@ -781,7 +892,7 @@ defmodule TransitmapsWeb.MapLive do
             >
               ✕
             </button>
-            <div data-map-detail-body></div>
+            <div data-map-detail-body class="tm-detail-content"></div>
           </section>
           <div
             data-map-notice

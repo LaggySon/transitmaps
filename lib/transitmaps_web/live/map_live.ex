@@ -1,10 +1,10 @@
 defmodule TransitmapsWeb.MapLive do
   use TransitmapsWeb, :live_view
 
-  alias Transitmaps.{Agencies, Catalog, Cities, Finder, Geometry, Lines}
+  alias Transitmaps.{Agencies, Britain, Catalog, Cities, Finder, Geometry, Lines}
   alias Transitmaps.Gtfs.RouteTypes
 
-  # A mode's name depends on where the map is (see mode_name/3), so the
+  # A mode's name depends on where the map is (see mode_name/2), so the
   # groups only list the modes and what each one is.
   @mode_groups [
     {"rail", "Rail",
@@ -65,7 +65,8 @@ defmodule TransitmapsWeb.MapLive do
       label: "Fixture Rail",
       catalog_id: nil,
       bounds: [[-8.8, 49.7], [2.1, 59.2]],
-      counts: @visual_counts
+      counts: @visual_counts,
+      drawn: Map.keys(@visual_counts)
     }
   ]
 
@@ -539,7 +540,7 @@ defmodule TransitmapsWeb.MapLive do
     socket =
       reveal(
         socket,
-        for(feed <- feeds, category <- Map.keys(feed.counts), do: {feed.id, category})
+        for(feed <- feeds, category <- feed.drawn, do: {feed.id, category})
       )
 
     # A catalog agency may say nothing about where it is.
@@ -721,13 +722,14 @@ defmodule TransitmapsWeb.MapLive do
     |> push_url_state()
   end
 
-  # The modes that the agencies in view run.
-  defp run_modes(feeds) do
-    for feed <- feeds, {cat, count} <- feed.counts, count > 0, uniq: true, do: cat
+  # The modes that the agencies in view have lines for.
+  defp drawn_modes(feeds) do
+    for feed <- feeds, mode <- feed.drawn, uniq: true, do: mode
   end
 
   # Why the map shows nothing: every agency in view is hidden, or none of the
-  # modes they run is switched on. Nothing when there is something to see.
+  # modes they have lines for is switched on. Nothing when there is something
+  # to see.
   defp nothing_shown(%{visible_feeds: []}), do: nil
 
   defp nothing_shown(%{visible_feeds: feeds, hidden: hidden, enabled: enabled}) do
@@ -736,7 +738,7 @@ defmodule TransitmapsWeb.MapLive do
         :all_hidden
 
       shown ->
-        modes = run_modes(shown)
+        modes = drawn_modes(shown)
         if modes != [] and not Enum.any?(modes, &MapSet.member?(enabled, &1)), do: :modes_off
     end
   end
@@ -744,11 +746,11 @@ defmodule TransitmapsWeb.MapLive do
   defp nothing_shown_text(:all_hidden), do: "Every agency here is hidden."
   defp nothing_shown_text(:modes_off), do: "Every kind of transit here is switched off."
 
-  # Switches on the modes the agencies in view run, the ones on by default if
-  # they run any, and shows every agency in view.
+  # Switches on the modes the agencies in view have lines for, the ones on by
+  # default if there are any, and shows every agency in view.
   defp show_transit(socket) do
     %{visible_feeds: feeds, enabled: enabled, hidden: hidden} = socket.assigns
-    modes = run_modes(feeds)
+    modes = drawn_modes(feeds)
 
     wanted =
       case Enum.filter(modes, &(&1 in @default_enabled)) do
@@ -1045,10 +1047,11 @@ defmodule TransitmapsWeb.MapLive do
           role="status"
         >
           <p>{nothing_shown_text(@unseen)}</p>
+          <%!-- The button goes with the notice, so the focus moves on. --%>
           <button
             id="nothing-shown-show"
             type="button"
-            phx-click="show-transit"
+            phx-click={JS.push("show-transit") |> JS.focus(to: "#map-menu-button")}
             class="ui-button ui-button--small"
           >
             Show transit
@@ -1184,9 +1187,9 @@ defmodule TransitmapsWeb.MapLive do
                     disabled={route_count(@counts, cat) == 0}
                     title={
                       route_count(@counts, cat) == 0 &&
-                        "No #{mode_name(cat, @visible_feeds, @view)} routes in view"
+                        "No #{mode_name(cat, @view)} routes in view"
                     }
-                    label={mode_name(cat, @visible_feeds, @view)}
+                    label={mode_name(cat, @view)}
                   />
                 </li>
               </ul>
@@ -1398,16 +1401,10 @@ defmodule TransitmapsWeb.MapLive do
 
   # Rail goes by its name in the middle of the map: National Rail in Britain,
   # regional rail elsewhere.
-  defp mode_name(category, feeds, view),
-    do: RouteTypes.label(category, view != nil and in_britain?(view, feeds))
+  defp mode_name(category, [[west, south], [east, north]]),
+    do: RouteTypes.label(category, Britain.contains?((west + east) / 2, (south + north) / 2))
 
-  defp in_britain?([[west, south], [east, north]], feeds) do
-    {lon, lat} = {(west + east) / 2, (south + north) / 2}
-
-    Enum.any?(feeds, fn %{bounds: [[w, s], [e, n]]} = feed ->
-      Agencies.national_rail?(feed) and lon >= w and lon <= e and lat >= s and lat <= n
-    end)
-  end
+  defp mode_name(category, nil), do: RouteTypes.label(category)
 
   # Catalog ids are free text; DOM ids keep only the safe characters.
   defp dom_key(id), do: String.replace(id, ~r/[^A-Za-z0-9_-]/, "_")

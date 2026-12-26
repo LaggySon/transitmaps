@@ -779,6 +779,20 @@ defmodule TransitmapsWeb.MapLiveTest do
       assert "rail" in enabled
     end
 
+    test "a mode without a line on the map is nothing to see", %{conn: conn, feed: feed} do
+      Transitmaps.Repo.insert!(%Transitmaps.Gtfs.Route{
+        feed_id: feed.id,
+        route_id: "F1",
+        route_type: 4,
+        category: "ferry"
+      })
+
+      {:ok, view, _html} = live(conn, ~p"/?modes=ferry")
+
+      report_view(view, [feed.id], @london)
+      assert has_element?(view, "#nothing-shown", "Every kind of transit here is switched off.")
+    end
+
     test "is not shown while the menu is open", %{conn: conn, feed: feed} do
       {:ok, view, _html} = live(conn, ~p"/?modes=ferry")
 
@@ -818,6 +832,10 @@ defmodule TransitmapsWeb.MapLiveTest do
 
       # Britain is still at the edge of the map, France in the middle of it.
       report_view(view, [national.id, other.id], [[0.0, 47.0], [5.0, 51.5]])
+      assert has_element?(view, "#layer-toggle-rail", "Regional rail")
+
+      # Boulogne is inside the rectangle that Britain's stations fill.
+      report_view(view, [national.id, other.id], [[1.51, 50.68], [1.71, 50.78]])
       assert has_element?(view, "#layer-toggle-rail", "Regional rail")
     end
   end
